@@ -60,3 +60,22 @@ test("debitChips: guests, bad amounts and errors take nothing", async () => {
   // never more than asked, even if the database answers oddly
   assert.equal((await debitChips(ID, 100, reply(true, { debited: 999, balance: 5 }))).debited, 100);
 });
+
+test("recordOnlineRound: calls record_online_round with service key", async () => {
+  const { recordOnlineRound } = require("../chips");
+  let seen;
+  const ok = await recordOnlineRound(ID, true, 300, async (url, opts) => { seen = { url, opts }; return reply(true, null)(); });
+  assert.equal(ok, true);
+  assert.match(seen.url, /\/rest\/v1\/rpc\/record_online_round$/);
+  assert.equal(seen.opts.headers.Authorization, "Bearer test-service-key");
+  assert.deepEqual(JSON.parse(seen.opts.body), { p_user: ID, p_won: true, p_amount: 300 });
+});
+
+test("recordOnlineRound: guests and errors save nothing", async () => {
+  const { recordOnlineRound } = require("../chips");
+  let called = false;
+  assert.equal(await recordOnlineRound(null, true, 300, async () => { called = true; return reply(true, null)(); }), false);
+  assert.equal(called, false);
+  assert.equal(await recordOnlineRound(ID, false, 100, reply(false, { msg: "denied" })), false);
+  assert.equal(await recordOnlineRound(ID, false, 100, async () => { throw new Error("offline"); }), false);
+});
