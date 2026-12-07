@@ -4,7 +4,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, applyChips, debitChips } = require("./chips");
+const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
 
 const app = express();
 app.use(cors());
@@ -300,12 +300,12 @@ function settleRound(r, winnerSeat, val){
   const winner=r.players.find(x=>x.seat===winnerSeat);
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
-    loserSeats.push({seat:x.seat,account:!!x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
     if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve(0));
     else taken.push(chargeAccount(x, val));
   });
   leavers.forEach(x=>{
-    loserSeats.push({seat:x.seat,account:!!x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
     taken.push(chargeAccount(x, val));
   });
   r.leavers=[];
@@ -313,6 +313,9 @@ function settleRound(r, winnerSeat, val){
   Promise.all(taken).then(amounts=>{
     const won=amounts.reduce((a,b)=>a+b,0);
     payAccount(winner, won);
+    // B7: stats are saved here, never by the browser
+    if(winner?.userId) recordOnlineRound(winner.userId, true, won);
+    loserSeats.forEach((x,i)=>{ if(x.userId) recordOnlineRound(x.userId, false, amounts[i]); });
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.

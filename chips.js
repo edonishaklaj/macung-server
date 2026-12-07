@@ -80,4 +80,29 @@ async function debitChips(userId, amount, fetchFn = fetch) {
   }
 }
 
-module.exports = { verifyUser, applyChips, debitChips };
+// B7: stats of a finished online round (wins/losses/rounds/earned/lost) are
+// written by the server only. amount = cents that really moved for this player.
+async function recordOnlineRound(userId, won, amount, fetchFn = fetch) {
+  if (!SERVICE_KEY || !userId) return false;
+  try {
+    const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/record_online_round`, {
+      method: "POST",
+      headers: {
+        apikey: SERVICE_KEY,
+        Authorization: `Bearer ${SERVICE_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_user: userId, p_won: !!won, p_amount: Math.max(0, Math.round(amount) || 0) }),
+    });
+    if (!res.ok) {
+      console.log("recordOnlineRound:", res.status, await res.text());
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.log("recordOnlineRound:", e.message);
+    return false;
+  }
+}
+
+module.exports = { verifyUser, applyChips, debitChips, recordOnlineRound };
