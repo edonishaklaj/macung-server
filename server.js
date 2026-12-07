@@ -277,16 +277,27 @@ function settleRound(r, winnerSeat, val){
   // no chips are created from nothing. Surrendered players were charged when
   // they surrendered.
   const taken=[];
+  const loserSeats=[];   // same order as `taken`
   const winner=r.players.find(x=>x.seat===winnerSeat);
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
+    loserSeats.push({seat:x.seat,account:!!x.userId});
     if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve(0));
     else taken.push(chargeAccount(x, val));
   });
+  const code=r.code, roundNum=r.roundNum;
   Promise.all(taken).then(amounts=>{
     const won=amounts.reduce((a,b)=>a+b,0);
     payAccount(winner, won);
-  });
+    // The result screen first shows the table amounts (payments); this sends
+    // what really moved: the winner's real gain and each account loser's real
+    // loss. Guests' amounts are only on their screen, so they're left out.
+    const real={[winnerSeat]:won};
+    loserSeats.forEach((x,i)=>{ if(x.account) real[x.seat]=-amounts[i]; });
+    // Only guests at the table → no account money moved; the table amounts stay
+    if(!winner?.userId&&!loserSeats.some(x=>x.account)) return;
+    io.to(code).emit("paymentsSettled",{roundNum,payments:real});
+  }).catch(e=>console.error("settleRound:",e));
   r.roundEnded=true;
   r.phase="ended";
   return payments;
