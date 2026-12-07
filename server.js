@@ -412,8 +412,22 @@ io.on("connection",(socket)=>{
   console.log("Connected:",socket.id);
   const on=(event,fn)=>socket.on(event,safeHandler(event,fn));
 
+  // A8: one socket = one seat. A second create/join/find from the same
+  // connection (double click, or a click while the first is still checking the
+  // account) used to make an extra room nobody could leave. It is refused now.
+  let joining=false;
+  function alreadyInRoom(cb){
+    if(joining||getRoomBySocket(socket.id)){ cb({error:"Je tashmë në një dhomë"}); return true; }
+    joining=true;
+    return false;
+  }
+  async function signIn(accessToken){
+    try{ return await verifyUser(accessToken); } finally{ joining=false; }
+  }
+
   on("createRoom",async({playerName,tableId,email,accessToken},cb)=>{
-    const userId=await verifyUser(accessToken);
+    if(alreadyInRoom(cb)) return;
+    const userId=await signIn(accessToken);
     const code=makeCode();
     rooms[code]=newRoom(tableId);
     rooms[code].code=code;
@@ -424,7 +438,8 @@ io.on("connection",(socket)=>{
   });
 
   on("joinRoom",async({playerName,code,email,accessToken},cb)=>{
-    const userId=await verifyUser(accessToken);
+    if(alreadyInRoom(cb)) return;
+    const userId=await signIn(accessToken);
     const r=rooms[code];
     if(!r){cb({error:"Dhoma nuk ekziston"});return;}
     const total=r.players.length+r.pending.length;
@@ -451,7 +466,8 @@ io.on("connection",(socket)=>{
   });
 
   on("findRoom",async({playerName,tableId,email,accessToken},cb)=>{
-    const userId=await verifyUser(accessToken);
+    if(alreadyInRoom(cb)) return;
+    const userId=await signIn(accessToken);
     const open=Object.values(rooms).find(r=>
       !r.started&&r.tableId===tableId&&(r.players.length+r.pending.length)<4
     );
