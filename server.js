@@ -623,9 +623,25 @@ io.on("connection",(socket)=>{
     dealRound(code);
   }
 
+  // A6: the player pressed exit / "Lobi" / back. Unlike a dropped connection,
+  // this is on purpose: the seat is freed now and the others are told.
+  on("leaveRoom",()=>{
+    const r=getRoomBySocket(socket.id);
+    if(!r) return;
+    removePlayer(r,true);
+    socket.leave(r.code);
+  });
+
   on("disconnect",()=>{
     const r=getRoomBySocket(socket.id);
     if(!r) return;
+    removePlayer(r,false);
+  });
+
+  // Takes this socket's player out of room r. A dropped connection (onPurpose
+  // false) keeps the seat while the player has no turn (surrendered or round
+  // over) so they can reconnect; leaving on purpose never keeps it.
+  function removePlayer(r,onPurpose){
     // Capture who left BEFORE removing them
     const leaver=r.players.find(p=>p.id===socket.id);
     const leaverName=leaver?leaver.name:"Lojtari";
@@ -634,7 +650,7 @@ io.on("connection",(socket)=>{
     // until the next deal, so the seat is kept for them to reconnect. Only a
     // player still missing when the next round starts leaves the game.
     const othersOnline=r.players.some(p=>p!==leaver&&!p.disconnected)||r.pending.length>0;
-    if(leaver&&r.started&&othersOnline&&(r.roundEnded||r.surrendered.has(leaver.seat))){
+    if(!onPurpose&&leaver&&r.started&&othersOnline&&(r.roundEnded||r.surrendered.has(leaver.seat))){
       leaver.disconnected=true;
       if(r.roundEnded&&r.readyVotes&&r.readyVotes.size>0&&allReady(r)) startNextRound(r.code);
       console.log("Disconnected (seat kept):",socket.id);
@@ -679,8 +695,8 @@ io.on("connection",(socket)=>{
         }
       }
     }
-    console.log("Disconnected:",socket.id);
-  });
+    console.log(onPurpose?"Left room:":"Disconnected:",socket.id);
+  }
 });
 
 // Last safety net: log anything that still slips through instead of exiting
