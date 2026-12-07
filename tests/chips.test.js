@@ -38,3 +38,25 @@ test("applyChips: nothing for guests, zero or bad amounts, errors → null", asy
   assert.equal(await applyChips(ID, 1.5, never), null);
   assert.equal(await applyChips(ID, 100, reply(false, { message: "denied" })), null);
 });
+
+const { debitChips } = require("../chips");
+
+test("debitChips: calls debit_online_chips, returns what was really taken", async () => {
+  let seen;
+  const out = await debitChips(ID, 1000, async (url, opts) => { seen = { url, opts }; return reply(true, { debited: 300, balance: 0 })(); });
+  assert.deepEqual(out, { debited: 300, balance: 0 });
+  assert.match(seen.url, /\/rest\/v1\/rpc\/debit_online_chips$/);
+  assert.deepEqual(JSON.parse(seen.opts.body), { p_user: ID, p_amount: 1000 });
+});
+
+test("debitChips: guests, bad amounts and errors take nothing", async () => {
+  const never = async () => { throw new Error("should not call"); };
+  const none = { debited: 0, balance: null };
+  assert.deepEqual(await debitChips(null, 100, never), none);
+  assert.deepEqual(await debitChips(ID, 0, never), none);
+  assert.deepEqual(await debitChips(ID, -5, never), none);
+  assert.deepEqual(await debitChips(ID, 100, reply(false, { message: "denied" })), none);
+  assert.deepEqual(await debitChips(ID, 100, async () => { throw new Error("offline"); }), none);
+  // never more than asked, even if the database answers oddly
+  assert.equal((await debitChips(ID, 100, reply(true, { debited: 999, balance: 5 }))).debited, 100);
+});

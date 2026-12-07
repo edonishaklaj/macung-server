@@ -4,7 +4,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, applyChips } = require("./chips");
+const { verifyUser, applyChips, debitChips } = require("./chips");
 
 const app = express();
 app.use(cors());
@@ -147,6 +147,7 @@ function newRoom(tableId){
     drawnSeats:new Set(),   // seats that already drew this round (no surrender after that)
     surrenderFees:{},
     surrenderPot:0,         // fees paid this round, go to the round winner
+    surrenderDebits:{},     // seat → promise of the fee really taken from the account
   };
 }
 
@@ -241,6 +242,7 @@ function dealRound(code){
   r.drawnSeats=new Set();
   r.surrenderFees={};
   r.surrenderPot=0;
+  r.surrenderDebits={};
   r.players.forEach(p=>{p.hand=[];});
 
   const ds=r.dealer;
@@ -270,11 +272,34 @@ function settleRound(r, winnerSeat, val){
   });
   r.scores[winnerSeat]-=gain;
   payments[winnerSeat]=gain;
-  // Save to the accounts; surrendered players were already charged when they surrendered
-  r.players.forEach(x=>{ if(!r.surrendered.has(x.seat)) payAccount(x, payments[x.seat]); });
+  // Save to the accounts. Losers are charged first; the winner then gets only
+  // what was really taken from accounts (guests and empty balances pay 0), so
+  // no chips are created from nothing. Surrendered players were charged when
+  // they surrendered.
+  const taken=[];
+  const winner=r.players.find(x=>x.seat===winnerSeat);
+  r.players.forEach(x=>{
+    if(x.seat===winnerSeat) return;
+    if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve(0));
+    else taken.push(chargeAccount(x, val));
+  });
+  Promise.all(taken).then(amounts=>{
+    const won=amounts.reduce((a,b)=>a+b,0);
+    payAccount(winner, won);
+  });
   r.roundEnded=true;
   r.phase="ended";
   return payments;
+}
+
+// Takes up to `amount` from a player's account and sends them the new balance.
+// Resolves to what was really taken (0 for guests).
+function chargeAccount(p, amount){
+  if(!p||!p.userId||!(amount>0)) return Promise.resolve(0);
+  return debitChips(p.userId, amount).then(({debited,balance})=>{
+    if(balance!==null) io.to(p.id).emit("balanceUpdate",{balance});
+    return debited;
+  });
 }
 
 // Saves a player's chips change to their account (guests: nothing saved)
@@ -455,7 +480,7 @@ io.on("connection",(socket)=>{
     r.surrenderFees[p.seat]=table.surrender;
     r.surrenderPot+=table.surrender;
     r.scores[p.seat]+=table.surrender;
-    payAccount(p, -table.surrender);
+    r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender);
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }
