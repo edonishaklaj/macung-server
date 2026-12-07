@@ -228,6 +228,57 @@ function broadcast(code){
   const r=rooms[code];
   io.to(code).emit("gameUpdate",gameState(r));
   r.players.forEach(p=>io.to(p.id).emit("yourHand",{hand:p.hand}));
+  scheduleAutoMove(r);
+}
+
+// A4: how long a dropped player keeps the seat mid-round, and how long the
+// table waits for them when it is their turn (same 30s as the client timer).
+const RECONNECT_GRACE_MS=Number(process.env.RECONNECT_GRACE_MS)||60000;
+const OFFLINE_TURN_MS=Number(process.env.OFFLINE_TURN_MS)||30000;
+
+// If the player whose turn it is has lost the connection, the server makes the
+// same move the client's own 30s timer would: draw from the deck, then throw
+// a card back (the one just drawn, never a Joker). Nothing about the rules
+// changes; it only keeps the table from waiting forever.
+function scheduleAutoMove(r){
+  if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
+  if(!r.started||r.roundEnded) return;
+  const p=r.players.find(x=>x.seat===r.current);
+  if(!p||!p.disconnected||r.surrendered.has(p.seat)) return;
+  r.autoMoveTimer=setTimeout(()=>{
+    r.autoMoveTimer=null;
+    if(rooms[r.code]!==r||!r.started||r.roundEnded) return;
+    if(r.current!==p.seat||!p.disconnected||!r.players.includes(p)) return;
+    autoMove(r,p);
+  },OFFLINE_TURN_MS);
+}
+
+function autoMove(r,p){
+  let drawn=null;
+  if(r.phase==="draw"&&!r.hasDrawn){
+    if(r.deck.length===0&&r.discard.length>1){
+      const top=r.discard.pop();r.deck=shuffle(r.discard);r.discard=[top];
+    }
+    if(r.deck.length>0){
+      drawn=r.deck.shift();
+      p.hand.push(drawn);
+      r.hasDrawn=true;r.phase="discard";
+      r.drawnSeats.add(p.seat);
+    }
+  }
+  if(r.phase==="discard"){
+    let idx=drawn&&!drawn.isJoker?p.hand.indexOf(drawn):-1;
+    if(idx<0) for(let i=p.hand.length-1;i>=0;i--) if(!p.hand[i].isJoker){ idx=i; break; }
+    if(idx>=0){
+      const card=p.hand.splice(idx,1)[0];
+      r.discard.push(card);
+      r.playerDiscards[p.seat].push(card);
+    }
+  }
+  console.log("Auto move for offline player:",p.name);
+  r.current=nextSeat(r.current,activeSeats(r));
+  r.phase="draw";r.hasDrawn=false;
+  broadcast(r.code);
 }
 
 function dealRound(code){
@@ -558,9 +609,13 @@ io.on("connection",(socket)=>{
     const r=rooms[code];
     const p=r&&token&&[...r.players,...r.pending].find(x=>x.token===token);
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
+    const wasOffline=p.disconnected;
     p.id=socket.id;
     p.disconnected=false;
+    if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
     socket.join(code);
+    if(wasOffline) socket.to(code).emit("playerBack",{name:p.name});
+    scheduleAutoMove(r);
     const pending=r.pending.includes(p);
     reply({code,seat:p.seat,pending});
     io.to(code).emit("roomUpdate",roomInfo(code));
@@ -639,22 +694,22 @@ io.on("connection",(socket)=>{
   on("leaveRoom",()=>{
     const r=getRoomBySocket(socket.id);
     if(!r) return;
-    removePlayer(r,true);
+    removePlayer(r,true,socket.id);
     socket.leave(r.code);
   });
 
   on("disconnect",()=>{
     const r=getRoomBySocket(socket.id);
     if(!r) return;
-    removePlayer(r,false);
+    removePlayer(r,false,socket.id);
   });
 
   // Takes this socket's player out of room r. A dropped connection (onPurpose
   // false) keeps the seat while the player has no turn (surrendered or round
   // over) so they can reconnect; leaving on purpose never keeps it.
-  function removePlayer(r,onPurpose){
+  function removePlayer(r,onPurpose,id){
     // Capture who left BEFORE removing them
-    const leaver=r.players.find(p=>p.id===socket.id);
+    const leaver=r.players.find(p=>p.id===id);
     const leaverName=leaver?leaver.name:"Lojtari";
     const leaverSeat=leaver?leaver.seat:null;
     // Out of this round (surrendered) or the round is over: they have no turn
@@ -664,15 +719,36 @@ io.on("connection",(socket)=>{
     if(!onPurpose&&leaver&&r.started&&othersOnline&&(r.roundEnded||r.surrendered.has(leaver.seat))){
       leaver.disconnected=true;
       if(r.roundEnded&&r.readyVotes&&r.readyVotes.size>0&&allReady(r)) startNextRound(r.code);
-      console.log("Disconnected (seat kept):",socket.id);
+      console.log("Disconnected (seat kept):",id);
       return;
     }
-    r.players=r.players.filter(p=>p.id!==socket.id);
+    // A4: dropped in the middle of a round → keep the seat for a short while so
+    // the player can come back (the client rejoins by itself). Their turns are
+    // played by scheduleAutoMove meanwhile; if they are still away after the
+    // grace time they leave the game the normal way.
+    if(!onPurpose&&leaver&&r.started&&othersOnline&&!r.roundEnded){
+      leaver.disconnected=true;
+      io.to(r.code).emit("playerOffline",{name:leaverName,seconds:Math.round(RECONNECT_GRACE_MS/1000)});
+      if(leaver.graceTimer) clearTimeout(leaver.graceTimer);
+      leaver.graceTimer=setTimeout(()=>{
+        leaver.graceTimer=null;
+        if(rooms[r.code]!==r||!leaver.disconnected||!r.players.includes(leaver)) return;
+        // Round already over: the next deal drops them (seat kept like above)
+        if(r.roundEnded) return;
+        removePlayer(r,true,leaver.id);
+      },RECONNECT_GRACE_MS);
+      scheduleAutoMove(r);
+      console.log("Disconnected mid-round (seat kept):",id);
+      return;
+    }
+    if(leaver&&leaver.graceTimer){ clearTimeout(leaver.graceTimer); leaver.graceTimer=null; }
+    r.players=r.players.filter(p=>p.id!==id);
     // Nobody connected is left → drop the seats kept for others too
     if(!r.players.some(p=>!p.disconnected)) r.players=[];
-    r.pending=r.pending.filter(p=>p.id!==socket.id);
+    r.pending=r.pending.filter(p=>p.id!==id);
     if(r.players.length===0&&r.pending.length===0){
       if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
+      if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
       delete rooms[r.code];
     } else {
       // The creator left before the start → the next player in turn order (0→3→2→1) can start the game
@@ -706,7 +782,7 @@ io.on("connection",(socket)=>{
         }
       }
     }
-    console.log(onPurpose?"Left room:":"Disconnected:",socket.id);
+    console.log(onPurpose?"Left room:":"Disconnected:",id);
   }
 });
 
