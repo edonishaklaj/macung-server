@@ -198,22 +198,30 @@ function broadcast(code){
 // table waits for them when it is their turn (same 30s as the client timer).
 const RECONNECT_GRACE_MS=Number(process.env.RECONNECT_GRACE_MS)||60000;
 const OFFLINE_TURN_MS=Number(process.env.OFFLINE_TURN_MS)||30000;
+// A13: a connected player's own client moves at 30s; if it doesn't (frozen tab,
+// modified client), the server makes that same move a little later.
+const TURN_TIMEOUT_MS=Number(process.env.TURN_TIMEOUT_MS)||40000;
 
-// If the player whose turn it is has lost the connection, the server makes the
+// If the player whose turn it is doesn't move in time, the server makes the
 // same move the client's own 30s timer would: draw from the deck, then throw
 // a card back (the one just drawn, never a Joker). Nothing about the rules
 // changes; it only keeps the table from waiting forever.
+// Lost connection: after OFFLINE_TURN_MS. Still connected but silent (A13):
+// after TURN_TIMEOUT_MS, a bit longer than the client's own timer.
+// Runs again after every move (broadcast), so each phase gets its own time.
 function scheduleAutoMove(r){
   if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
-  if(!r.started||r.roundEnded) return;
+  // Fewer than 2 players: the game is over ("gameEnded"), nothing to move
+  if(!r.started||r.roundEnded||r.players.length<2) return;
   const p=r.players.find(x=>x.seat===r.current);
-  if(!p||!p.disconnected||r.surrendered.has(p.seat)) return;
+  if(!p||r.surrendered.has(p.seat)) return;
+  const turn=r.turnSeq=(r.turnSeq||0)+1;
   r.autoMoveTimer=setTimeout(()=>{
     r.autoMoveTimer=null;
-    if(rooms[r.code]!==r||!r.started||r.roundEnded) return;
-    if(r.current!==p.seat||!p.disconnected||!r.players.includes(p)) return;
+    if(rooms[r.code]!==r||!r.started||r.roundEnded||r.players.length<2||r.turnSeq!==turn) return;
+    if(r.current!==p.seat||!r.players.includes(p)) return;
     autoMove(r,p);
-  },OFFLINE_TURN_MS);
+  },p.disconnected?OFFLINE_TURN_MS:TURN_TIMEOUT_MS);
 }
 
 function autoMove(r,p){
@@ -238,7 +246,7 @@ function autoMove(r,p){
       r.playerDiscards[p.seat].push(card);
     }
   }
-  console.log("Auto move for offline player:",p.name);
+  console.log(p.disconnected?"Auto move for offline player:":"Auto move after turn timeout:",p.name);
   r.current=nextSeat(r.current,activeSeats(r));
   r.phase="draw";r.hasDrawn=false;
   broadcast(r.code);
