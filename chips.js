@@ -50,4 +50,34 @@ async function applyChips(userId, delta, fetchFn = fetch) {
   }
 }
 
-module.exports = { verifyUser, applyChips };
+// Takes up to `amount` from the account's online chips (never below 0) in one
+// database step. Returns {debited, balance}: debited is what was really taken
+// (0 for guests and on errors), so a winner is only paid money that exists.
+async function debitChips(userId, amount, fetchFn = fetch) {
+  const none = { debited: 0, balance: null };
+  if (!SERVICE_KEY || !userId || !Number.isInteger(amount) || amount <= 0) return none;
+  try {
+    const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/debit_online_chips`, {
+      method: "POST",
+      headers: {
+        apikey: SERVICE_KEY,
+        Authorization: `Bearer ${SERVICE_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_user: userId, p_amount: amount }),
+    });
+    if (!res.ok) {
+      console.log("debitChips:", res.status, await res.text());
+      return none;
+    }
+    const out = await res.json();
+    const debited = Number.isInteger(out?.debited) ? Math.max(0, Math.min(out.debited, amount)) : 0;
+    const balance = Number.isInteger(out?.balance) ? out.balance : null;
+    return { debited, balance };
+  } catch (e) {
+    console.log("debitChips:", e.message);
+    return none;
+  }
+}
+
+module.exports = { verifyUser, applyChips, debitChips };
