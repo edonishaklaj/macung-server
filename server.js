@@ -257,6 +257,7 @@ function dealRound(code){
   r.surrenderFees={};
   r.surrenderPot=0;
   r.surrenderDebits={};
+  r.leavers=[];   // B6: left this round without surrendering → still pay at the end
   r.players.forEach(p=>{p.hand=[];});
 
   const ds=r.dealer;
@@ -277,6 +278,9 @@ function dealRound(code){
 function settleRound(r, winnerSeat, val){
   const payments={};
   let gain=r.surrenderPot;
+  // B6: players who left in the middle of this round lose like everyone else
+  // (Kent value if someone closes with Kent, Maçung value for Maçung)
+  const leavers=(r.leavers||[]).filter(x=>x.seat!==winnerSeat&&!r.players.some(p=>p.seat===x.seat));
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
     if(r.surrendered.has(x.seat)){ payments[x.seat]=-(r.surrenderFees[x.seat]||0); return; }
@@ -284,6 +288,7 @@ function settleRound(r, winnerSeat, val){
     payments[x.seat]=-val;
     gain+=val;
   });
+  leavers.forEach(x=>{ r.scores[x.seat]+=val; payments[x.seat]=-val; gain+=val; });
   r.scores[winnerSeat]-=gain;
   payments[winnerSeat]=gain;
   // Save to the accounts. Losers are charged first; the winner then gets only
@@ -299,6 +304,11 @@ function settleRound(r, winnerSeat, val){
     if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve(0));
     else taken.push(chargeAccount(x, val));
   });
+  leavers.forEach(x=>{
+    loserSeats.push({seat:x.seat,account:!!x.userId});
+    taken.push(chargeAccount(x, val));
+  });
+  r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
   Promise.all(taken).then(amounts=>{
     const won=amounts.reduce((a,b)=>a+b,0);
@@ -721,6 +731,12 @@ io.on("connection",(socket)=>{
       return;
     }
     if(leaver&&leaver.graceTimer){ clearTimeout(leaver.graceTimer); leaver.graceTimer=null; }
+    // B6: leaving in the middle of a round doesn't get you out of paying: the
+    // player is charged like the other losers when the round ends
+    if(leaver&&r.started&&!r.roundEnded&&!r.surrendered.has(leaver.seat)){
+      if(!r.leavers) r.leavers=[];
+      r.leavers.push(leaver);
+    }
     r.players=r.players.filter(p=>p.id!==id);
     // Nobody connected is left → drop the seats kept for others too
     if(!r.players.some(p=>!p.disconnected)) r.players=[];
