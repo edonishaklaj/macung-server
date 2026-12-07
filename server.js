@@ -330,10 +330,27 @@ function endRoundBySurrender(code, winnerSeat){
   });
 }
 
+// B2: one bad message must never stop the server for everyone. Every event
+// gets a plain object as data (never undefined/null/string), a callback that
+// is always a function, and its errors (sync or async) are logged, not thrown.
+function safeHandler(event, fn){
+  return (...args)=>{
+    const data=args[0]&&typeof args[0]==="object"&&!Array.isArray(args[0])?args[0]:{};
+    const cb=typeof args[args.length-1]==="function"?args[args.length-1]:()=>{};
+    try{
+      const res=fn(data,cb);
+      if(res&&typeof res.catch==="function") res.catch(e=>console.error(`Gabim te "${event}":`,e));
+    }catch(e){
+      console.error(`Gabim te "${event}":`,e);
+    }
+  };
+}
+
 io.on("connection",(socket)=>{
   console.log("Connected:",socket.id);
+  const on=(event,fn)=>socket.on(event,safeHandler(event,fn));
 
-  socket.on("createRoom",async({playerName,tableId,email,accessToken},cb)=>{
+  on("createRoom",async({playerName,tableId,email,accessToken},cb)=>{
     const userId=await verifyUser(accessToken);
     const code=makeCode();
     rooms[code]=newRoom(tableId);
@@ -344,7 +361,7 @@ io.on("connection",(socket)=>{
     io.to(code).emit("roomUpdate",roomInfo(code));
   });
 
-  socket.on("joinRoom",async({playerName,code,email,accessToken},cb)=>{
+  on("joinRoom",async({playerName,code,email,accessToken},cb)=>{
     const userId=await verifyUser(accessToken);
     const r=rooms[code];
     if(!r){cb({error:"Dhoma nuk ekziston"});return;}
@@ -371,7 +388,7 @@ io.on("connection",(socket)=>{
     io.to(code).emit("roomUpdate",roomInfo(code));
   });
 
-  socket.on("findRoom",async({playerName,tableId,email,accessToken},cb)=>{
+  on("findRoom",async({playerName,tableId,email,accessToken},cb)=>{
     const userId=await verifyUser(accessToken);
     const open=Object.values(rooms).find(r=>
       !r.started&&r.tableId===tableId&&(r.players.length+r.pending.length)<4
@@ -397,7 +414,7 @@ io.on("connection",(socket)=>{
     }
   });
 
-  socket.on("startGame",({code})=>{
+  on("startGame",({code})=>{
     const r=rooms[code];
     if(!r||r.started) return;
     const p=r.players.find(p=>p.id===socket.id);
@@ -407,7 +424,7 @@ io.on("connection",(socket)=>{
     dealRound(code);
   });
 
-  socket.on("drawDeck",({code})=>{
+  on("drawDeck",({code})=>{
     const r=rooms[code];
     if(!r||!r.started||r.roundEnded) return;
     const p=r.players.find(p=>p.id===socket.id);
@@ -424,7 +441,7 @@ io.on("connection",(socket)=>{
     broadcast(code);
   });
 
-  socket.on("drawDiscard",({code})=>{
+  on("drawDiscard",({code})=>{
     const r=rooms[code];
     if(!r||!r.started||r.roundEnded) return;
     const p=r.players.find(p=>p.id===socket.id);
@@ -438,7 +455,7 @@ io.on("connection",(socket)=>{
     broadcast(code);
   });
 
-  socket.on("discardCard",({code,cardIdx,cardId})=>{
+  on("discardCard",({code,cardIdx,cardId})=>{
     const r=rooms[code];
     if(!r||!r.started||r.roundEnded) return;
     const p=r.players.find(p=>p.id===socket.id);
@@ -469,7 +486,7 @@ io.on("connection",(socket)=>{
   // Dorëzim: only on the player's own turn, before their first draw of the round
   // (the dealer's first draw comes after his opening discard). The player pays
   // the table's surrender fee and sits out until the next round.
-  socket.on("surrender",({code})=>{
+  on("surrender",({code})=>{
     const r=rooms[code];
     if(!r||!r.started||r.roundEnded) return;
     const p=r.players.find(p=>p.id===socket.id);
@@ -489,7 +506,7 @@ io.on("connection",(socket)=>{
     broadcast(code);
   });
 
-  socket.on("finishGame",({code,type,localHand})=>{
+  on("finishGame",({code,type,localHand})=>{
     const r=rooms[code];
     if(!r||!r.started||r.roundEnded) return; // a round is paid only once
     const p=r.players.find(p=>p.id===socket.id);
@@ -525,7 +542,7 @@ io.on("connection",(socket)=>{
 
   // A player's connection came back (phone was locked / app in background):
   // the client sends the token it got when it joined and takes its seat again.
-  socket.on("rejoinRoom",({code,token}={},cb)=>{
+  on("rejoinRoom",({code,token}={},cb)=>{
     const reply=typeof cb==="function"?cb:()=>{};
     const r=rooms[code];
     const p=r&&token&&[...r.players,...r.pending].find(x=>x.token===token);
@@ -543,7 +560,7 @@ io.on("connection",(socket)=>{
     }
   });
 
-  socket.on("newRound",({code})=>{
+  on("newRound",({code})=>{
     const r=rooms[code];
     if(!r) return;
     // Only accept votes after the round actually ended (gameFinished)
@@ -606,7 +623,7 @@ io.on("connection",(socket)=>{
     dealRound(code);
   }
 
-  socket.on("disconnect",()=>{
+  on("disconnect",()=>{
     const r=getRoomBySocket(socket.id);
     if(!r) return;
     // Capture who left BEFORE removing them
@@ -665,6 +682,10 @@ io.on("connection",(socket)=>{
     console.log("Disconnected:",socket.id);
   });
 });
+
+// Last safety net: log anything that still slips through instead of exiting
+process.on("uncaughtException",e=>console.error("uncaughtException:",e));
+process.on("unhandledRejection",e=>console.error("unhandledRejection:",e));
 
 const PORT=process.env.PORT||3001;
 server.listen(PORT,()=>console.log(`Macung server on port ${PORT}`));
