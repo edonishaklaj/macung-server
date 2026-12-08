@@ -283,7 +283,8 @@ function dealRound(code){
 
 // Pays the round: every active loser pays val, surrendered players already paid
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
-function settleRound(r, winnerSeat, val){
+// leaverVal: what a player who left mid-round pays (default: the same val).
+function settleRound(r, winnerSeat, val, leaverVal=val){
   const payments={};
   let gain=r.surrenderPot;
   // B6: players who left in the middle of this round lose like everyone else
@@ -296,7 +297,7 @@ function settleRound(r, winnerSeat, val){
     payments[x.seat]=-val;
     gain+=val;
   });
-  leavers.forEach(x=>{ r.scores[x.seat]+=val; payments[x.seat]=-val; gain+=val; });
+  leavers.forEach(x=>{ r.scores[x.seat]+=leaverVal; payments[x.seat]=-leaverVal; gain+=leaverVal; });
   r.scores[winnerSeat]-=gain;
   payments[winnerSeat]=gain;
   // Save to the accounts. Losers are charged first; the winner then gets only
@@ -314,7 +315,7 @@ function settleRound(r, winnerSeat, val){
   });
   leavers.forEach(x=>{
     loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
-    taken.push(chargeAccount(x, val));
+    taken.push(chargeAccount(x, leaverVal));
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
@@ -357,11 +358,19 @@ function payAccount(p, delta){
   });
 }
 
-// Everyone else surrendered → the last player wins the round and takes the fees
+// What a player who leaves mid-round pays when nobody closes with Kent or
+// Maçung (the others surrendered or left): the table's Kent value, so leaving
+// never costs less than losing the round.
+function leaverFee(r){
+  return (TABLES.find(t=>t.id===r.tableId)||TABLES[0]).kent;
+}
+
+// Everyone else surrendered or left → the last player wins the round and takes
+// the fees (and what the leavers pay)
 function endRoundBySurrender(code, winnerSeat){
   const r=rooms[code];
   const w=r.players.find(x=>x.seat===winnerSeat);
-  const payments=settleRound(r, winnerSeat, 0);
+  const payments=settleRound(r, winnerSeat, 0, leaverFee(r));
   r.current=winnerSeat;
   broadcast(code);
   io.to(code).emit("gameFinished",{
@@ -767,7 +776,11 @@ io.on("connection",(socket)=>{
       io.to(r.code).emit("playerLeft",{name:leaverName});
       io.to(r.code).emit("roomUpdate",roomInfo(r.code));
       if(r.started&&r.players.length<2){
-        // Only 1 player remains → game can't continue
+        // Only 1 player remains → game can't continue. B6: if the round was
+        // still running, the one who stays wins it and the leavers pay.
+        if(!r.roundEnded&&r.players.length===1&&(r.leavers||[]).length>0){
+          settleRound(r, r.players[0].seat, 0, leaverFee(r));
+        }
         io.to(r.code).emit("gameEnded",{message:`❌ ${leaverName} doli — loja mbaroi`});
       } else if(r.started&&!r.roundEnded&&activeSeats(r).size===1){
         // Everyone still in the round left or surrendered → last player wins it
