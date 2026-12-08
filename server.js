@@ -341,6 +341,13 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
     taken.push(chargeAccount(x, leaverVal));
   });
+  // A36: a player who surrendered and then left the room already paid the fee;
+  // it still goes to the winner (it is part of surrenderPot above)
+  Object.keys(r.surrenderDebits||{}).map(Number).forEach(seat=>{
+    if(seat===winnerSeat||!r.surrendered.has(seat)||r.players.some(p=>p.seat===seat)) return;
+    loserSeats.push({seat,account:false});
+    taken.push(r.surrenderDebits[seat]);
+  });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
   Promise.all(taken).then(amounts=>{
@@ -834,7 +841,8 @@ io.on("connection",(socket)=>{
       if(r.started&&r.players.length<2){
         // Only 1 player remains → game can't continue. B6: if the round was
         // still running, the one who stays wins it and the leavers pay.
-        if(!r.roundEnded&&r.players.length===1&&(r.leavers||[]).length>0){
+        // A36: also when only surrender fees are on the table, so they aren't lost
+        if(!r.roundEnded&&r.players.length===1&&((r.leavers||[]).length>0||r.surrenderPot>0)){
           settleRound(r, r.players[0].seat, 0, leaverFee(r));
         }
         io.to(r.code).emit("gameEnded",{message:`❌ ${leaverName} doli — loja mbaroi`});
