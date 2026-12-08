@@ -695,10 +695,13 @@ io.on("connection",(socket)=>{
     // If a round is already being dealt, ignore
     if(r.roundStarting) return;
 
+    // A33: only a player seated in this room may vote (and so start the 30 s timer);
+    // someone who only knows the code is ignored
+    const p=r.players.find(x=>x.id===socket.id);
+    if(!p) return;
     // Initialize vote tracking for this round-end
     if(!r.readyVotes) r.readyVotes=new Set();
-    const p=r.players.find(x=>x.id===socket.id);
-    if(p) r.readyVotes.add(p.seat);
+    r.readyVotes.add(p.seat);
 
     // Tell everyone how many are ready (for UI: "2/3 gati")
     io.to(code).emit("readyUpdate",{
