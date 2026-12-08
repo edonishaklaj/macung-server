@@ -5,13 +5,16 @@ const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
 const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { cleanInput, EventLimiter } = require("./input");
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*", methods: ["GET","POST"] }
+  cors: { origin: "*", methods: ["GET","POST"] },
+  // B4: game messages are small; refuse anything bigger than 64 KB
+  maxHttpBufferSize: 64*1024,
 });
 
 // B3: the old /send-welcome endpoint was removed: it let anyone send email
@@ -388,10 +391,19 @@ function endRoundBySurrender(code, winnerSeat){
 // B2: one bad message must never stop the server for everyone. Every event
 // gets a plain object as data (never undefined/null/string), a callback that
 // is always a function, and its errors (sync or async) are logged, not thrown.
-function safeHandler(event, fn){
+// B4: the data is also checked and trimmed (cleanInput), and a connection
+// that sends too many messages has the extra ones dropped (limiter).
+function safeHandler(event, fn, limiter, onFlood){
   return (...args)=>{
-    const data=args[0]&&typeof args[0]==="object"&&!Array.isArray(args[0])?args[0]:{};
+    const raw=args[0]&&typeof args[0]==="object"&&!Array.isArray(args[0])?args[0]:{};
     const cb=typeof args[args.length-1]==="function"?args[args.length-1]:()=>{};
+    if(limiter&&!limiter.take()){
+      cb({error:"Shumë kërkesa. Prit pak."});
+      if(onFlood) onFlood();
+      return;
+    }
+    const data=cleanInput(raw);
+    if("tableId" in raw&&data.tableId===null){ cb({error:"Tavolinë e panjohur"}); return; }
     try{
       const res=fn(data,cb);
       if(res&&typeof res.catch==="function") res.catch(e=>console.error(`Gabim te "${event}":`,e));
@@ -403,7 +415,13 @@ function safeHandler(event, fn){
 
 io.on("connection",(socket)=>{
   console.log("Connected:",socket.id);
-  const on=(event,fn)=>socket.on(event,safeHandler(event,fn));
+  // B4: at most ~20 messages a second; a connection that keeps flooding is closed
+  const limiter=new EventLimiter();
+  const onFlood=()=>{
+    if(limiter.dropped===1) console.log("Too many messages:",socket.id);
+    if(limiter.dropped>=200) socket.disconnect(true);
+  };
+  const on=(event,fn)=>socket.on(event,safeHandler(event,fn,event==="disconnect"?null:limiter,onFlood));
 
   // A8: one socket = one seat. A second create/join/find from the same
   // connection (double click, or a click while the first is still checking the
@@ -539,6 +557,7 @@ io.on("connection",(socket)=>{
       if(idx===-1) return;
       card=p.hand.splice(idx,1)[0];
     } else {
+      if(!Number.isInteger(cardIdx)||cardIdx<0||cardIdx>=p.hand.length) return;
       card=p.hand.splice(cardIdx,1)[0];
     }
     if(!card) return;
