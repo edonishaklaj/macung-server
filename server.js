@@ -5,13 +5,25 @@ const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
 const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
+
+const { isAllowedOrigin } = require("./origins");
 
 const app = express();
-app.use(cors());
+// B9: only macung.com (and the other game sites) may connect from a browser
+const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*", methods: ["GET","POST"] }
+  cors: { origin: corsOrigin, methods: ["GET","POST"] },
+  // The CORS check above covers polling; WebSockets skip CORS, so the
+  // origin is checked again for every new connection
+  allowRequest: (req, cb) => {
+    const ok = isAllowedOrigin(req.headers.origin);
+    if (!ok) console.log("Refused origin:", req.headers.origin);
+    cb(null, ok);
+  },
 });
 
 // B3: the old /send-welcome endpoint was removed: it let anyone send email
@@ -44,9 +56,10 @@ async function sendPush(emails, title, message){
 
 const rooms = {};
 
-function makeCode(){
-  return Math.random().toString(36).substring(2,6).toUpperCase();
-}
+// B8: too many wrong room codes from one address → wait a while
+const joinLimiter=new JoinLimiter();
+const MAX_WRONG_CODES_PER_SOCKET=5;
+setInterval(()=>joinLimiter.sweep(),10*60*1000).unref();
 
 // B5: one account = one seat per room (two tabs would show two hands and
 // let one person play against the others twice)
@@ -415,6 +428,7 @@ io.on("connection",(socket)=>{
   // connection (double click, or a click while the first is still checking the
   // account) used to make an extra room nobody could leave. It is refused now.
   let joining=false;
+  let wrongCodes=0;   // B8: wrong room codes tried on this connection
   function alreadyInRoom(cb){
     if(joining||getRoomBySocket(socket.id)){ cb({error:"Je tashmë në një dhomë"}); return true; }
     joining=true;
@@ -427,7 +441,7 @@ io.on("connection",(socket)=>{
   on("createRoom",async({playerName,tableId,email,accessToken},cb)=>{
     if(alreadyInRoom(cb)) return;
     const userId=await signIn(accessToken);
-    const code=makeCode();
+    const code=makeCode(rooms);
     rooms[code]=newRoom(tableId);
     rooms[code].code=code;
     rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],email:email||null,userId});
@@ -436,11 +450,23 @@ io.on("connection",(socket)=>{
     io.to(code).emit("roomUpdate",roomInfo(code));
   });
 
-  on("joinRoom",async({playerName,code,email,accessToken},cb)=>{
+  on("joinRoom",async({playerName,code:typed,email,accessToken},cb)=>{
+    // B8: guessing codes is limited per connection and per address
+    const addr=clientAddress(socket);
+    if(wrongCodes>=MAX_WRONG_CODES_PER_SOCKET||joinLimiter.blocked(addr)){
+      cb({error:"Shumë kode të gabuara. Provo përsëri pas pak minutash."});
+      return;
+    }
     if(alreadyInRoom(cb)) return;
     const userId=await signIn(accessToken);
+    const code=normalizeCode(typed);
     const r=rooms[code];
-    if(!r){cb({error:"Dhoma nuk ekziston"});return;}
+    if(!r){
+      wrongCodes++;
+      joinLimiter.fail(addr);
+      cb({error:"Dhoma nuk ekziston"});
+      return;
+    }
     if(hasAccount(r,userId)){cb({error:"Je tashmë në këtë dhomë (në një dritare tjetër)"});return;}
     const total=r.players.length+r.pending.length;
     if(total>=4){cb({error:"Dhoma është e plotë"});return;}
@@ -482,7 +508,7 @@ io.on("connection",(socket)=>{
       cb({code:open.code,seat,pending:false,token:open.players[open.players.length-1].token});
       io.to(open.code).emit("roomUpdate",roomInfo(open.code));
     } else {
-      const code=makeCode();
+      const code=makeCode(rooms);
       rooms[code]=newRoom(tableId);
       rooms[code].code=code;
       rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],email:email||null,userId});
