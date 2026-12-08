@@ -829,7 +829,12 @@ io.on("connection",(socket)=>{
       }
       io.to(r.code).emit("playerLeft",{name:leaverName});
       io.to(r.code).emit("roomUpdate",roomInfo(r.code));
-      if(r.started&&r.players.length<2){
+      // A35: one player left in the round but someone is waiting (pending) → no
+      // "game over": this round ends with the remaining player as winner and the
+      // waiting player joins at the next deal
+      if(r.started&&r.players.length===1&&r.pending.length>0){
+        if(!r.roundEnded) endRoundBySurrender(r.code, r.players[0].seat);
+      } else if(r.started&&r.players.length<2){
         // Only 1 player remains → game can't continue. B6: if the round was
         // still running, the one who stays wins it and the leavers pay.
         if(!r.roundEnded&&r.players.length===1&&(r.leavers||[]).length>0){
