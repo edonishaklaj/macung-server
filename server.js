@@ -771,7 +771,9 @@ io.on("connection",(socket)=>{
   function removePlayer(r,onPurpose,id){
     // Capture who left BEFORE removing them
     const leaver=r.players.find(p=>p.id===id);
-    const leaverName=leaver?leaver.name:"Lojtari";
+    // A38: a player still waiting for the next round (pending) has a name too
+    const pendingLeaver=r.pending.find(p=>p.id===id);
+    const leaverName=(leaver||pendingLeaver)?.name||"Lojtari";
     const leaverSeat=leaver?leaver.seat:null;
     // Out of this round (surrendered) or the round is over: they have no turn
     // until the next deal, so the seat is kept for them to reconnect. Only a
