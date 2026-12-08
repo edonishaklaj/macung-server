@@ -61,6 +61,12 @@ const joinLimiter=new JoinLimiter();
 const MAX_WRONG_CODES_PER_SOCKET=5;
 setInterval(()=>joinLimiter.sweep(),10*60*1000).unref();
 
+// B5: one account = one seat per room (two tabs would show two hands and
+// let one person play against the others twice)
+function hasAccount(r, userId){
+  return !!userId&&[...r.players,...r.pending].some(p=>p.userId===userId);
+}
+
 function getRoomBySocket(sid){
   return Object.values(rooms).find(r=>
     r.players.some(p=>p.id===sid)||r.pending.some(p=>p.id===sid)
@@ -461,6 +467,7 @@ io.on("connection",(socket)=>{
       cb({error:"Dhoma nuk ekziston"});
       return;
     }
+    if(hasAccount(r,userId)){cb({error:"Je tashmë në këtë dhomë (në një dritare tjetër)"});return;}
     const total=r.players.length+r.pending.length;
     if(total>=4){cb({error:"Dhoma është e plotë"});return;}
 
@@ -488,7 +495,7 @@ io.on("connection",(socket)=>{
     if(alreadyInRoom(cb)) return;
     const userId=await signIn(accessToken);
     const open=Object.values(rooms).find(r=>
-      !r.started&&r.tableId===tableId&&(r.players.length+r.pending.length)<4
+      !r.started&&r.tableId===tableId&&(r.players.length+r.pending.length)<4&&!hasAccount(r,userId)
     );
     if(open){
       const taken=open.players.map(p=>p.seat);
