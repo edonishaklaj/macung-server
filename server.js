@@ -6,12 +6,23 @@ const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
 const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
 
+const { isAllowedOrigin } = require("./origins");
+
 const app = express();
-app.use(cors());
+// B9: only macung.com (and the other game sites) may connect from a browser
+const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*", methods: ["GET","POST"] }
+  cors: { origin: corsOrigin, methods: ["GET","POST"] },
+  // The CORS check above covers polling; WebSockets skip CORS, so the
+  // origin is checked again for every new connection
+  allowRequest: (req, cb) => {
+    const ok = isAllowedOrigin(req.headers.origin);
+    if (!ok) console.log("Refused origin:", req.headers.origin);
+    cb(null, ok);
+  },
 });
 
 // B3: the old /send-welcome endpoint was removed: it let anyone send email
