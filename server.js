@@ -692,8 +692,6 @@ io.on("connection",(socket)=>{
     if(!r) return;
     // Only accept votes after the round actually ended (gameFinished)
     if(!r.roundEnded) return;
-    // If a round is already being dealt, ignore
-    if(r.roundStarting) return;
 
     // A33: only a player seated in this room may vote (and so start the 30 s timer);
     // someone who only knows the code is ignored
@@ -723,13 +721,14 @@ io.on("connection",(socket)=>{
   function startNextRound(code){
     const r=rooms[code];
     if(!r) return;
-    if(r.roundStarting) return;
-    r.roundStarting=true;
+    // A37: roundEnded alone says whether a next round may start. It turns false here,
+    // so a second call (timer + last vote) does nothing, and the votes of the next
+    // round end are accepted right away (no 3 s blind window).
+    if(!r.roundEnded) return;
     r.roundEnded=false; // votes closed until next gameFinished
     // Clear vote state + timer
     if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
     r.readyVotes=new Set();
-    setTimeout(()=>{ if(r) r.roundStarting=false; },3000);
 
     // Players who lost the connection while out of the round and didn't come back
     const gone=r.players.filter(p=>p.disconnected);
