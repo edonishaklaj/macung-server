@@ -34,12 +34,14 @@ const io = new Server(server, {
 
 // ── ONESIGNAL PUSH (optional) ────────────────────────────────────────────────
 // Env vars në Render: ONESIGNAL_APP_ID + ONESIGNAL_REST_API_KEY
-async function sendPush(emails, title, message){
+// B10: sent to account ids checked by the server (userId), never to an email
+// the browser sends: the game logs in to OneSignal with the account id.
+async function sendPush(userIds, title, message, fetchFn=fetch){
   if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
-  const targets=(emails||[]).filter(Boolean).map(e=>e.toLowerCase());
+  const targets=[...new Set((userIds||[]).filter(Boolean))];
   if(targets.length===0) return;
   try{
-    await fetch("https://api.onesignal.com/notifications",{
+    await fetchFn("https://api.onesignal.com/notifications",{
       method:"POST",
       headers:{
         "Content-Type":"application/json",
@@ -456,19 +458,19 @@ io.on("connection",(socket)=>{
     try{ return await verifyUser(accessToken); } finally{ joining=false; }
   }
 
-  on("createRoom",async({playerName,tableId,email,accessToken},cb)=>{
+  on("createRoom",async({playerName,tableId,accessToken},cb)=>{
     if(alreadyInRoom(cb)) return;
     const userId=await signIn(accessToken);
     const code=makeCode(rooms);
     rooms[code]=newRoom(tableId);
     rooms[code].code=code;
-    rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],email:email||null,userId});
+    rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],userId});
     socket.join(code);
     cb({code,seat:0,pending:false,token:rooms[code].players[0].token});
     io.to(code).emit("roomUpdate",roomInfo(code));
   });
 
-  on("joinRoom",async({playerName,code:typed,email,accessToken},cb)=>{
+  on("joinRoom",async({playerName,code:typed,accessToken},cb)=>{
     // B8: guessing codes is limited per connection and per address
     const addr=clientAddress(socket);
     if(wrongCodes>=MAX_WRONG_CODES_PER_SOCKET||joinLimiter.blocked(addr)){
@@ -493,23 +495,22 @@ io.on("connection",(socket)=>{
     const seat=[0,1,2,3].find(s=>!taken.includes(s));
 
     // Notify existing players (push shows only if they're away from the tab)
-    const existingEmails=r.players.map(p=>p.email).filter(Boolean);
-    sendPush(existingEmails,"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`);
+    sendPush(r.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`);
 
     if(r.started){
-      r.pending.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],email:email||null,userId});
+      r.pending.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(code);
       cb({code,seat,pending:true,token:r.pending[r.pending.length-1].token});
       socket.emit("waitingForRound",{message:"⏳ Duke pritur fundin e raundeve..."});
     } else {
-      r.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],email:email||null,userId});
+      r.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(code);
       cb({code,seat,pending:false,token:r.players[r.players.length-1].token});
     }
     io.to(code).emit("roomUpdate",roomInfo(code));
   });
 
-  on("findRoom",async({playerName,tableId,email,accessToken},cb)=>{
+  on("findRoom",async({playerName,tableId,accessToken},cb)=>{
     if(alreadyInRoom(cb)) return;
     const userId=await signIn(accessToken);
     const open=Object.values(rooms).find(r=>
@@ -519,9 +520,8 @@ io.on("connection",(socket)=>{
       const taken=open.players.map(p=>p.seat);
       const seat=[0,1,2,3].find(s=>!taken.includes(s));
       // Notify existing players
-      const existingEmails=open.players.map(p=>p.email).filter(Boolean);
-      sendPush(existingEmails,"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`);
-      open.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],email:email||null,userId});
+      sendPush(open.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`);
+      open.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(open.code);
       cb({code:open.code,seat,pending:false,token:open.players[open.players.length-1].token});
       io.to(open.code).emit("roomUpdate",roomInfo(open.code));
@@ -529,7 +529,7 @@ io.on("connection",(socket)=>{
       const code=makeCode(rooms);
       rooms[code]=newRoom(tableId);
       rooms[code].code=code;
-      rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],email:email||null,userId});
+      rooms[code].players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat:0,hand:[],userId});
       socket.join(code);
       cb({code,seat:0,pending:false,token:rooms[code].players[0].token});
       io.to(code).emit("roomUpdate",roomInfo(code));
