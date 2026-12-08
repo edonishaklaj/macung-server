@@ -6,6 +6,11 @@ test("game sites are allowed", () => {
   for (const o of ["https://macung.com", "https://www.macung.com", "https://macung.vercel.app"])
     assert.ok(isAllowedOrigin(o), o);
 });
+test("Vercel previews of this account are allowed, others not", () => {
+  assert.ok(isAllowedOrigin("https://macung-git-claude-b8-room-co-5880a3-edonishaklaj-4318s-projects.vercel.app"));
+  assert.ok(!isAllowedOrigin("https://macung-x-someone-else-projects.vercel.app"));
+  assert.ok(!isAllowedOrigin("https://macung-x-edonishaklaj-4318s-projects.vercel.app.evil.com"));
+});
 test("other sites are refused", () => {
   for (const o of ["https://evil.com", "https://macung.com.evil.com", "http://macung.com", "https://xmacung.com", "null"])
     assert.ok(!isAllowedOrigin(o), o);

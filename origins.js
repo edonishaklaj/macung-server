@@ -11,6 +11,8 @@ const DEFAULT_ORIGINS = [
 ];
 // Local development (vite) on this computer
 const LOCAL = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+// Vercel previews of the game (only this Vercel account's projects)
+const PREVIEW = /^https:\/\/macung-[a-z0-9-]+-edonishaklaj-4318s-projects\.vercel\.app$/;
 
 function allowedOrigins(env = process.env) {
   const extra = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -19,7 +21,7 @@ function allowedOrigins(env = process.env) {
 
 function isAllowedOrigin(origin, list = allowedOrigins()) {
   if (!origin) return true;
-  return list.has(origin) || LOCAL.test(origin);
+  return list.has(origin) || LOCAL.test(origin) || PREVIEW.test(origin);
 }
 
 module.exports = { isAllowedOrigin, allowedOrigins, DEFAULT_ORIGINS };
