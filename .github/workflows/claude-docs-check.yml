@@ -1,0 +1,27 @@
+name: Claude documentation check
+on:
+  push:
+    branches: [codex/claude-docs-check]
+    paths: [.github/workflows/claude-docs-check.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'edonishaklaj/macung-server' && github.actor == 'edonishaklaj'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 68373d66ab64a847fec5e33509d36972d052c53f
+          persist-credentials: false
+      - run: node --test tests/*.test.js
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Review PR 29 without write access
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN"
+          cat AGENTS.md package.json | claude -p "In Albanian, briefly check the AGENTS.md testing instructions against package.json. Explain which test command works and why. Do not make changes." --tools "" --disallowedTools "mcp__*" --max-turns 1 > "$RUNNER_TEMP/review.txt"
+          test -s "$RUNNER_TEMP/review.txt"
+          cat "$RUNNER_TEMP/review.txt" >> "$GITHUB_STEP_SUMMARY"
