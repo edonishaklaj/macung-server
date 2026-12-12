@@ -60,6 +60,8 @@ async function sendPush(userIds, title, message, fetchFn=fetch){
 }
 
 const rooms = {};
+const {roomStore,matches}=require('./roomStore');
+const store=roomStore(process.env.ROOM_STATE_DIR);
 
 // B8: too many wrong room codes from one address → wait a while
 const joinLimiter=new JoinLimiter();
@@ -213,6 +215,7 @@ function gameState(r){
 
 function broadcast(code){
   const r=rooms[code];
+  store.save(r);
   io.to(code).emit("gameUpdate",gameState(r));
   r.players.forEach(p=>io.to(p.id).emit("yourHand",{hand:p.hand}));
   scheduleAutoMove(r);
@@ -278,6 +281,7 @@ function autoMove(r,p){
 
 function dealRound(code){
   const r=rooms[code];
+  clearTimeout(r.restoreTimer);
   r.started=true;
   r.deck=createDeck();
   r.discard=[];
@@ -309,6 +313,7 @@ function dealRound(code){
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
 // leaverVal: what a player who left mid-round pays (default: the same val).
 function settleRound(r, winnerSeat, val, leaverVal=val){
+  store.drop(r.code);
   const payments={};
   let gain=r.surrenderPot;
   // B6: players who left in the middle of this round lose like everyone else
@@ -507,6 +512,7 @@ io.on("connection",(socket)=>{
     if(r.started){
       r.pending.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(code);
+      store.save(r);
       cb({code,seat,pending:true,token:r.pending[r.pending.length-1].token});
       socket.emit("waitingForRound",{message:"⏳ Duke pritur fundin e raundeve..."});
     } else {
@@ -623,11 +629,18 @@ io.on("connection",(socket)=>{
     if(!p||r.current!==p.seat||r.phase!=="draw"||r.hasDrawn) return;
     if(r.drawnSeats.has(p.seat)||r.surrendered.has(p.seat)) return;
     const table=TABLES.find(t=>t.id===r.tableId)||TABLES[0];
+    store.drop(code);
     r.surrendered.add(p.seat);
     r.surrenderFees[p.seat]=table.surrender;
     r.surrenderPot+=table.surrender;
     r.scores[p.seat]+=table.surrender;
-    r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender);
+    const debits=r.surrenderDebits;
+    debits[p.seat]=chargeAccount(p, table.surrender);
+    debits[p.seat].then(amount=>{
+      if(rooms[code]!==r||r.roundEnded||r.surrenderDebits!==debits) return;
+      debits[p.seat]=amount;
+      store.save(r);
+    });
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }
@@ -675,15 +688,16 @@ io.on("connection",(socket)=>{
   on("rejoinRoom",({code,token}={},cb)=>{
     const reply=typeof cb==="function"?cb:()=>{};
     const r=rooms[code];
-    const p=r&&token&&[...r.players,...r.pending].find(x=>x.token===token);
+    const p=r&&token&&[...r.players,...r.pending].find(x=>matches(x,token));
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
     const wasOffline=p.disconnected;
     p.id=socket.id;
     p.disconnected=false;
     if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
     socket.join(code);
+    store.save(r);
     if(wasOffline) socket.to(code).emit("playerBack",{name:p.name});
-    scheduleAutoMove(r);
+    if(r.players.some(x=>!x.disconnected&&!r.surrendered.has(x.seat))) scheduleAutoMove(r);
     const pending=r.pending.includes(p);
     reply({code,seat:p.seat,pending});
     io.to(code).emit("roomUpdate",roomInfo(code));
@@ -725,6 +739,24 @@ io.on("connection",(socket)=>{
     }
   });
 
+  // A6: the player pressed exit / "Lobi" / back. Unlike a dropped connection,
+  // this is on purpose: the seat is freed now and the others are told.
+  on("leaveRoom",()=>{
+    const r=getRoomBySocket(socket.id);
+    if(!r) return;
+    removePlayer(r,true,socket.id);
+    socket.leave(r.code);
+  });
+
+  on("disconnect",()=>{
+    const r=getRoomBySocket(socket.id);
+    if(!r) return;
+    removePlayer(r,false,socket.id);
+  });
+
+});
+
+// Shared by normal disconnects and restored seats.
   function startNextRound(code){
     const r=rooms[code];
     if(!r) return;
@@ -738,6 +770,7 @@ io.on("connection",(socket)=>{
     r.readyVotes=new Set();
 
     // Players who lost the connection while out of the round and didn't come back
+    r.pending=r.pending.filter(p=>!p.disconnected);
     const gone=r.players.filter(p=>p.disconnected);
     if(gone.length>0){
       r.players=r.players.filter(p=>!p.disconnected);
@@ -758,21 +791,6 @@ io.on("connection",(socket)=>{
     io.to(code).emit("roomUpdate",roomInfo(code));
     dealRound(code);
   }
-
-  // A6: the player pressed exit / "Lobi" / back. Unlike a dropped connection,
-  // this is on purpose: the seat is freed now and the others are told.
-  on("leaveRoom",()=>{
-    const r=getRoomBySocket(socket.id);
-    if(!r) return;
-    removePlayer(r,true,socket.id);
-    socket.leave(r.code);
-  });
-
-  on("disconnect",()=>{
-    const r=getRoomBySocket(socket.id);
-    if(!r) return;
-    removePlayer(r,false,socket.id);
-  });
 
   // Takes this socket's player out of room r. A dropped connection (onPurpose
   // false) keeps the seat while the player has no turn (surrendered or round
@@ -870,13 +888,36 @@ io.on("connection",(socket)=>{
         }
       }
     }
+    if(rooms[r.code]===r) store.save(r); else store.drop(r.code);
     console.log(onPurpose?"Left room:":"Disconnected:",id);
   }
-});
+
+// Wait for real clients before playing a turn. Never charge absent players
+// merely because a server restarted and nobody returned.
+for(const r of store.load()){
+  rooms[r.code]=r;
+  const missing=[...r.pending,...r.players.filter(p=>r.surrendered.has(p.seat)),...r.players.filter(p=>!r.surrendered.has(p.seat))];
+  r.restoreTimer=setTimeout(()=>{
+    if(rooms[r.code]!==r) return;
+    if(!r.players.some(p=>!p.disconnected&&!r.surrendered.has(p.seat))&&!r.roundEnded){
+      clearTimeout(r.autoMoveTimer);
+      clearTimeout(r.readyTimer);
+      store.drop(r.code);
+      delete rooms[r.code];
+      io.to(r.code).emit("gameEnded",{message:"Lojtarët nuk u rilidhën"});
+      io.in(r.code).socketsLeave(r.code);
+      return;
+    }
+    for(const p of missing){
+      if(rooms[r.code]===r&&(!r.roundEnded||r.pending.includes(p))&&p.disconnected&&p.id.startsWith('offline-')&&
+        (r.pending.includes(p)||r.players.includes(p))) removePlayer(r,true,p.id);
+    }
+  },RECONNECT_GRACE_MS);
+}
 
 // Last safety net: log anything that still slips through instead of exiting
 process.on("uncaughtException",e=>console.error("uncaughtException:",e));
 process.on("unhandledRejection",e=>console.error("unhandledRejection:",e));
 
 const PORT=process.env.PORT||3001;
-server.listen(PORT,()=>console.log(`Macung server on port ${PORT}`));
+server.listen(PORT,()=>console.log(`Macung server on port ${server.address().port}`));
