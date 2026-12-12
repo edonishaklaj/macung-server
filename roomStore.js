@@ -23,7 +23,7 @@ function roomStore(dir){
     const seat=({seat,name,userId,hand,token,tokenHash})=>({
       seat,name,userId,hand,tokenHash:token?hash(token):tokenHash
     });
-    const data=JSON.stringify({version:1,time:Date.now(),code,...state,
+    const data=JSON.stringify({...state,version:1,time:Date.now(),code,
       players:players.map(seat),pending:pending.map(seat),
       leavers:leavers.map(({seat,userId})=>({seat,userId})),surrenderDebits
     },(k,v)=>k.endsWith('Timer')?undefined:v instanceof Set?[...v]:v);

@@ -110,3 +110,15 @@ test('no returning players: expire the room and refuse a late rejoin',{timeout:8
   assert.ok(!fs.existsSync(path.join(dir,code+'.json')));
   await two.stop();
 });
+test('second restart uses the latest save even after ten minutes',t=>{
+  const dir=temp(t),store=roomStore(dir),code='ABCDE3';
+  const clock=t.mock.method(Date,'now',()=>1000000);
+  store.save({code,players:[0,1].map(seat=>({seat,hand:[],token:'test'+seat})),
+    pending:[],started:true,current:0,phase:'draw',deck:[],discard:[],surrenderDebits:{}});
+  clock.mock.mockImplementation(()=>1500000);
+  const [room]=store.load();
+  room.current=1;
+  store.save(room);
+  clock.mock.mockImplementation(()=>1700000);
+  assert.equal(store.load()[0]?.current,1);
+});
