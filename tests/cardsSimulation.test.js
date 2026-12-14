@@ -31,7 +31,7 @@ test.before(async () => {
 test.after(() => h.stop());
 
 const stats = { rounds: 0, moves: 0, draws: 0, fromDiscard: 0, discards: 0, invalid: 0, auto: 0, surrenders: 0,
-  leaves: 0, joins: 0, reshuffles: 0, checks: 0, byPlayers: { 2: 0, 3: 0, 4: 0 },
+  leaves: 0, joins: 0, reshuffles: 0, checks: 0, refreshes: 0, multiRefresh: 0, deals: 0, kentShown: 0, byPlayers: { 2: 0, 3: 0, 4: 0 },
   lost: 0, doubled: 0, wrongSize: 0, sync: 0, visual: 0, other: 0, firstErrors: [] };
 
 function record(errs, where) {
@@ -71,6 +71,9 @@ async function session(id, rand, budget) {
     const turns = rand() < 0.08 ? 160 + Math.floor(rand() * 120) : Math.floor(rand() * 24);
     let ended = false, gameOver = false;
     await settle(() => true, `deal r${roundNum}`);
+    // Pika 12: right after the deal: 2 → 29 + 77, 3 → 43 + 63, 4 → 57 + 49
+    { const st = view().state; const n = st.players.length;
+      if (st.discard.length === 0) { stats.deals++; if (st.deckCount !== 106 - (14 * n + 1)) record([`deal: deck ${st.deckCount} with ${n} players, expected ${106 - (14 * n + 1)}`], `deal r${roundNum}`); } }
 
     for (let t = 0; t < turns && !ended; t++) {
       const p = cur();
@@ -100,6 +103,14 @@ async function session(id, rand, budget) {
         stats.moves++; stats.surrenders++;
         if (active === 2) { await until(roundOver).catch((e) => { throw new Error(`surrender end: ${e.message} ${JSON.stringify(view().state.surrendered)} n=${ps.length}`); }); ended = true; break; }
         await settle(() => view().state.surrendered.includes(p.seat) && view().state.current !== p.seat, `surrender r${roundNum}`);
+        continue;
+      }
+      if (x >= 0.08 && x < 0.11) {
+        // Pika 12: page refresh (Pika 11) of one player, sometimes of everybody at once
+        const who = x < 0.1 ? [p] : ps.slice();
+        await Promise.all(who.map((q) => q.refresh()));
+        stats.refreshes += who.length; if (who.length > 1) stats.multiRefresh++;
+        await settle(() => who.every((q) => q.state && q.hand.length >= 14), `refresh r${roundNum}`);
         continue;
       }
       if (x < 0.08 && ps.length > 2) {
@@ -148,11 +159,24 @@ async function session(id, rand, budget) {
         await settle(() => view().state.phase === "discard" && p.hand.length === 15, `last draw r${roundNum}`);
       }
       const w = cur();
-      w.s.emit("finishGame", { code: w.code, type: rand() < 0.5 ? "kent" : "macung" });
+      // Pika 12: Kent sent like the game does: the 14 cards kept, the 15th thrown
+      // away → that card must not be shown in the winning melds
+      const kentLocal = rand() < 0.5;
+      const thrown = kentLocal ? w.hand.find((c) => !c.isJoker) : null;
+      const localHand = kentLocal ? w.hand.filter((c) => c !== thrown) : undefined;
+      const handIds = new Set(w.hand.map((c) => c.id));
+      w.s.emit("finishGame", { code: w.code, type: kentLocal || rand() < 0.5 ? "kent" : "macung", localHand });
       await until(roundOver).catch((e) => { throw new Error(`finish: ${e.message} ${JSON.stringify({ hand: w.hand.length, phase: view().state.phase, cur: view().state.current, w: w.seat, rej: w.saw("finishRejected").length, ps: ps.map((p) => [p.seat, p.saw("gameFinished").length, p.s.connected]) })}`); });
       // the winner still holds 15 cards, the others 14
       record(checkCards(ps, { out }), `finish r${roundNum}`);
       if (w.hand.length !== 15) record([`winner has ${w.hand.length} cards, expected 15`], "finish");
+      const shown = (w.saw("gameFinished").at(-1)?.data?.winnerHand) || [];
+      const sErr = [];
+      if (shown.some((c) => !handIds.has(c.id))) sErr.push("winning melds show a card the winner doesn't hold");
+      if (new Set(shown.map((c) => c.id)).size !== shown.length) sErr.push("a card twice in the winning melds");
+      if (kentLocal) { stats.kentShown++; if (shown.length !== 14 || shown.some((c) => c.id === thrown.id)) sErr.push(`Kent: the thrown card is shown in the winning melds (${shown.length} cards)`); }
+      else if (shown.length !== 15) sErr.push(`winning hand shows ${shown.length} cards, expected 15`);
+      record(sErr, `melds r${roundNum}`);
     }
     stats.rounds++; played++;
     if (gameOver) break;
@@ -167,7 +191,7 @@ async function session(id, rand, budget) {
   ps.forEach((p) => p.s.disconnect());
 }
 
-test(`Pika 07: ${ROUNDS}+ rounds, every move checked: 106 cards, ids, 14/15, no visual copies, same table for all`, { timeout: 1800000 }, async () => {
+test(`Pika 07: ${ROUNDS}+ rounds, every move checked: 106 cards, ids, 14/15, no visual copies, same table for all`, { timeout: Math.max(1800000, ROUNDS * 600) }, async () => {
   const rand = rng(7070);
   let id = 0;
   while (stats.rounds < ROUNDS) {
@@ -180,13 +204,15 @@ test(`Pika 07: ${ROUNDS}+ rounds, every move checked: 106 cards, ids, 14/15, no 
     `Lëvizje të testuara: ${stats.moves} (marrje ${stats.draws}, nga hedhjet ${stats.fromDiscard}, hedhje ${stats.discards}, lëvizje automatike ${stats.auto}, dorëzime ${stats.surrenders})`,
     `Veprime të pavlefshme të provuara (Joker, jashtë radhës, klikim i dyfishtë): ${stats.invalid}`,
     `Ripërzierje të pakos: ${stats.reshuffles}; largime: ${stats.leaves}; hyrje nga pritja: ${stats.joins}`,
-    `Kontrolle të plota të 106 kartave: ${stats.checks}`,
+    `Kontrolle të plota të 106 kartave: ${stats.checks}; shpërndarje të kontrolluara (29/77, 43/63, 57/49): ${stats.deals}`,
+    `Rifreskime faqeje (Pika 11): ${stats.refreshes} (të gjithë njëkohësisht: ${stats.multiRefresh}); Kënt me kartën e hedhur jashtë kombinimeve: ${stats.kentShown}`,
     `Karta të humbura: ${stats.lost}; karta të dyfishuara: ${stats.doubled}; numër i gabuar në dorë: ${stats.wrongSize}; gabime sinkronizimi: ${stats.sync}; kopje vizuale: ${stats.visual}; të tjera: ${stats.other}`,
   ];
   if (process.env.SIM_REPORT) require("fs").writeFileSync(process.env.SIM_REPORT, report.join("\n") + "\n");
   console.log(report.join("\n"));
   assert.deepEqual(stats.firstErrors, []);
   assert.ok(stats.rounds >= ROUNDS);
+  assert.ok(stats.refreshes > 0 && stats.multiRefresh > 0 && stats.deals > 0 && stats.kentShown > 0);
   assert.ok(stats.reshuffles > 0 && stats.auto > 0 && stats.leaves > 0 && stats.joins > 0 && stats.fromDiscard > 0);
   for (const k of [2, 3, 4]) assert.ok(stats.byPlayers[k] > 100);
 });
