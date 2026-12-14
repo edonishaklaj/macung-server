@@ -683,7 +683,9 @@ io.on("connection",(socket)=>{
     if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
     socket.join(code);
     if(wasOffline) socket.to(code).emit("playerBack",{name:p.name});
-    scheduleAutoMove(r);
+    // Only the rejoining player's own turn gets a new timer; the others' turns
+    // keep the time they already had
+    if(r.current===p.seat) scheduleAutoMove(r);
     const pending=r.pending.includes(p);
     reply({code,seat:p.seat,pending});
     io.to(code).emit("roomUpdate",roomInfo(code));
@@ -737,10 +739,12 @@ io.on("connection",(socket)=>{
     if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
     r.readyVotes=new Set();
 
-    // Players who lost the connection while out of the round and didn't come back
-    const gone=r.players.filter(p=>p.disconnected);
+    // Players who lost the connection while out of the round and didn't come
+    // back (Pika 02: also those who were waiting for this deal)
+    const gone=[...r.players,...r.pending].filter(p=>p.disconnected);
     if(gone.length>0){
       r.players=r.players.filter(p=>!p.disconnected);
+      r.pending=r.pending.filter(p=>!p.disconnected);
       gone.forEach(p=>io.to(code).emit("playerLeft",{name:p.name}));
       if(r.players.length+r.pending.length<2){
         io.to(code).emit("gameEnded",{message:`❌ ${gone[0].name} doli — loja mbaroi`});
@@ -787,9 +791,11 @@ io.on("connection",(socket)=>{
     // Out of this round (surrendered) or the round is over: they have no turn
     // until the next deal, so the seat is kept for them to reconnect. Only a
     // player still missing when the next round starts leaves the game.
-    const othersOnline=r.players.some(p=>p!==leaver&&!p.disconnected)||r.pending.length>0;
+    const othersOnline=r.players.some(p=>p!==leaver&&!p.disconnected)||r.pending.some(p=>p!==pendingLeaver&&!p.disconnected);
     if(!onPurpose&&leaver&&r.started&&othersOnline&&(r.roundEnded||r.surrendered.has(leaver.seat))){
       leaver.disconnected=true;
+      // Pika 02: the others are told here too (no countdown: the seat is kept until the next deal)
+      io.to(r.code).emit("playerOffline",{name:leaverName});
       if(r.roundEnded&&r.readyVotes&&r.readyVotes.size>0&&allReady(r)) startNextRound(r.code);
       console.log("Disconnected (seat kept):",id);
       return;
@@ -813,6 +819,15 @@ io.on("connection",(socket)=>{
       console.log("Disconnected mid-round (seat kept):",id);
       return;
     }
+    // Pika 02: a player waiting for the next round (pending) who loses the
+    // connection keeps the place until that deal; startNextRound drops them if
+    // they are still away then
+    if(!onPurpose&&pendingLeaver&&r.started&&othersOnline){
+      pendingLeaver.disconnected=true;
+      io.to(r.code).emit("playerOffline",{name:leaverName});
+      console.log("Disconnected while waiting (place kept):",id);
+      return;
+    }
     if(leaver&&leaver.graceTimer){ clearTimeout(leaver.graceTimer); leaver.graceTimer=null; }
     // B6: leaving in the middle of a round doesn't get you out of paying: the
     // player is charged like the other losers when the round ends
@@ -824,6 +839,8 @@ io.on("connection",(socket)=>{
     // Nobody connected is left → drop the seats kept for others too
     if(!r.players.some(p=>!p.disconnected)) r.players=[];
     r.pending=r.pending.filter(p=>p.id!==id);
+    // Nobody connected at all → the places kept for waiting players go too
+    if(r.players.length===0&&!r.pending.some(p=>!p.disconnected)) r.pending=[];
     if(r.players.length===0&&r.pending.length===0){
       if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
       if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
