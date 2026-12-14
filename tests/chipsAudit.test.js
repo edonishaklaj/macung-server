@@ -265,6 +265,7 @@ test("15. The server decides: a finish request out of turn, or after the round e
   assert.equal(calls("debit_online_chips", ps).length, 0);
   await dealerWins(ps, "kent");
   await until(() => calls("apply_online_chips", ps).length === 1);
+  await until(() => calls("record_online_round", ps).length === 3); // the stats come right after
   const n = h.rpc.length;
   d.s.emit("finishGame", { code: d.code, type: "macung" });
   ps.forEach((p) => p.s.emit("surrender", { code: p.code }));

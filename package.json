@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test --test-timeout=60000 tests/*.test.js"
+    "test": "node --test --test-timeout=300000 tests/*.test.js"
   },
   "keywords": [],
   "author": "",

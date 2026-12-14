@@ -81,6 +81,23 @@ function harness(env, { nodeArgs = [] } = {}) {
     p.connect = () => {
       const s = ioc(h.URL, { transports: ["websocket"], reconnectionDelay: 50, reconnectionDelayMax: 100, forceNew: true });
       p.s = s; h.sockets.push(s);
+      // Pika 07: the server drops a player's messages above 20/s (B4, burst
+      // 40). A test plays much faster than a person, so it waits for its turn
+      // the same way: messages keep their order and none is dropped.
+      const send = s.emit.bind(s), queue = [];
+      let tokens = 40, last = Date.now(), timer = null;
+      const pump = () => {
+        timer = null;
+        while (queue.length) {
+          const t = Date.now();
+          tokens = Math.min(40, tokens + ((t - last) / 1000) * 19); last = t;
+          if (tokens < 1) { timer = setTimeout(pump, Math.ceil(((1 - tokens) / 19) * 1000)); return; }
+          tokens -= 1; send(...queue.shift());
+        }
+      };
+      s.emit = (...args) => { queue.push(args); if (!timer) pump(); return s; };
+      // messages that would go out right now, without waiting
+      p.free = () => (queue.length ? 0 : Math.floor(Math.min(40, tokens + ((Date.now() - last) / 1000) * 19)));
       s.onAny((ev, data) => p.events.push({ ev, data }));
       s.on("gameUpdate", (d) => (p.state = d));
       s.on("yourHand", ({ hand }) => (p.hand = hand));

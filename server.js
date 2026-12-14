@@ -100,6 +100,24 @@ function shuffle(a){
   return b;
 }
 
+// Pika 07: playerDiscards is only the picture of the discard pile (who threw
+// what). A card shown there must still be on the pile: once it is taken by a
+// player or shuffled back into the deck it is no longer shown (the game
+// against the computer does the same).
+function syncShownDiscards(r){
+  const onPile=new Set(r.discard.map(c=>c.id));
+  for(const s of Object.keys(r.playerDiscards)) r.playerDiscards[s]=r.playerDiscards[s].filter(c=>onPile.has(c.id));
+}
+// The deck is empty: the discard pile except its top card becomes the new
+// shuffled deck. Returns false if there is nothing to shuffle.
+function refillDeck(r){
+  if(r.deck.length>0) return true;
+  if(r.discard.length<=1) return false;
+  const top=r.discard.pop();r.deck=shuffle(r.discard);r.discard=[top];
+  syncShownDiscards(r);
+  return true;
+}
+
 // Clockwise next seat: 0→3→2→1→0
 function nextSeat(cur, activeSet){
   for(let i=1;i<=4;i++){
@@ -252,10 +270,7 @@ function scheduleAutoMove(r){
 function autoMove(r,p){
   let drawn=null;
   if(r.phase==="draw"&&!r.hasDrawn){
-    if(r.deck.length===0&&r.discard.length>1){
-      const top=r.discard.pop();r.deck=shuffle(r.discard);r.discard=[top];
-    }
-    if(r.deck.length>0){
+    if(refillDeck(r)){
       drawn=r.deck.shift();
       p.hand.push(drawn);
       r.hasDrawn=true;r.phase="discard";
@@ -636,10 +651,7 @@ io.on("connection",(socket)=>{
     const p=r.players.find(p=>p.id===socket.id);
     if(!p||r.surrendered.has(p.seat)) return;
     if(r.current!==p.seat||r.phase!=="draw"||r.hasDrawn) return;
-    if(r.deck.length===0){
-      if(r.discard.length<=1) return;
-      const top=r.discard.pop();r.deck=shuffle(r.discard);r.discard=[top];
-    }
+    if(!refillDeck(r)) return;
     const card=r.deck.shift();
     p.hand.push(card);
     r.hasDrawn=true;r.phase="discard";
@@ -655,7 +667,8 @@ io.on("connection",(socket)=>{
     if(r.current!==p.seat||r.phase!=="draw"||r.hasDrawn||r.discard.length===0) return;
     const card=r.discard.pop();
     p.hand.push(card);
-    r.playerDiscards[p.seat]=r.playerDiscards[p.seat].filter(c=>c.id!==card.id);
+    // Pika 07: the card leaves the place of whoever threw it (not the taker's)
+    syncShownDiscards(r);
     r.hasDrawn=true;r.phase="discard";
     r.drawnSeats.add(p.seat);
     broadcast(code);
