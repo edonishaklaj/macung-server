@@ -508,6 +508,13 @@ io.on("connection",(socket)=>{
     if(limiter.dropped>=200) socket.disconnect(true);
   };
   const on=(event,fn)=>socket.on(event,safeHandler(event,fn,event==="disconnect"?null:limiter,onFlood));
+  // Pika 04: why the connection closed. "client namespace disconnect" = the
+  // game itself closed it (exit button: leaveRoom + disconnect). socket.io runs
+  // events one tick later, so a leaveRoom sent just before the disconnect can be
+  // dropped; this reason still tells that the player left on purpose. A lost
+  // internet / locked phone gives "transport close" or "ping timeout".
+  let closeReason=null;
+  socket.on("disconnect",(reason)=>{ closeReason=reason; });
 
   // A8: one socket = one seat. A second create/join/find from the same
   // connection (double click, or a click while the first is still checking the
@@ -846,7 +853,7 @@ io.on("connection",(socket)=>{
   on("disconnect",()=>{
     const r=getRoomBySocket(socket.id);
     if(!r) return;
-    removePlayer(r,false,socket.id);
+    removePlayer(r,closeReason==="client namespace disconnect",socket.id);
   });
 
   // Takes this socket's player out of room r. A dropped connection (onPurpose

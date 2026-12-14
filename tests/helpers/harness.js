@@ -6,13 +6,17 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { io: ioc } = require("socket.io-client");
 
+// Pika 04: a lost connection must look like one to the server ("transport
+// close"); socket.disconnect() is what the exit button does (left on purpose)
+function netDrop(s) { s.io.reconnection(false); s.io.engine.close(); }
+function netBack(s) { s.io.reconnection(true); s.connect(); }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 4000) {
   const t0 = Date.now();
   while (!fn()) { if (Date.now() - t0 > ms) throw new Error("timeout: " + fn); await wait(10); }
 }
 
-function harness(env) {
+function harness(env, { nodeArgs = [] } = {}) {
   const h = { balances: {}, ids: {}, logs: [], sockets: [] };
   const uid = (token) => {
     if (!h.ids[token]) {
@@ -48,7 +52,7 @@ function harness(env) {
     await new Promise((r) => supa.listen(0, r));
     const port = 4100 + Math.floor(Math.random() * 800);
     h.URL = `http://127.0.0.1:${port}`;
-    h.server = spawn(process.execPath, [path.join(__dirname, "..", "..", "server.js")], {
+    h.server = spawn(process.execPath, [...nodeArgs, path.join(__dirname, "..", "..", "server.js")], {
       env: { ...process.env, PORT: String(port), SUPABASE_URL: `http://127.0.0.1:${supa.address().port}`,
         SUPABASE_SERVICE_ROLE_KEY: "test", TURN_TIMEOUT_MS: "60000", ...env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -73,9 +77,12 @@ function harness(env) {
     };
     p.emit = (ev, data) => new Promise((r) => p.s.emit(ev, data, r));
     p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token }).then((res) => (p.rejoinRes = res));
-    p.drop = () => p.s.disconnect();
+    // Internet lost (the server sees "transport close"); no reconnect until back()
+    p.drop = () => netDrop(p.s);
+    // Leaving on purpose, like the game's exit button: leaveRoom, then close
+    p.leave = () => { p.s.emit("leaveRoom", { code: p.code }); p.s.disconnect(); };
     p.back = async () => {
-      p.s.connect();
+      netBack(p.s);
       await new Promise((r) => p.s.once("connect", r));
       return p.rejoin();
     };
@@ -140,4 +147,4 @@ function cardCount(ps, viewer) {
   return inHands + st.deckCount + st.discard.length;
 }
 
-module.exports = { harness, wait, until, bySeat, cur, move, surrenderAll, cardCount };
+module.exports = { netDrop, netBack, harness, wait, until, bySeat, cur, move, surrenderAll, cardCount };

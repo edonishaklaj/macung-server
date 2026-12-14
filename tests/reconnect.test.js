@@ -7,6 +7,7 @@ const http = require("http");
 const path = require("path");
 const { spawn } = require("child_process");
 const { io: ioc } = require("socket.io-client");
+const { netDrop, netBack } = require("./helpers/harness");
 
 const GRACE_MS = 1500;      // RECONNECT_GRACE_MS
 const OFFLINE_TURN_MS = 400; // OFFLINE_TURN_MS
@@ -84,9 +85,9 @@ function player(name) {
   p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token }).then((res) => (p.rejoinRes = res));
   // Internet drops (server sees the connection close); comes back after `ms`
   p.dropFor = async (ms) => {
-    p.s.disconnect();
+    netDrop(p.s);
     await wait(ms);
-    p.s.connect();
+    netBack(p.s);
     await new Promise((r) => p.s.once("connect", r));
     return p.rejoin();
   };
@@ -193,9 +194,9 @@ test("5. drops on own turn → server plays for them, they come back in the roun
   await move(ps);
   const a = cur(ps);
   const n = a.hand.length;
-  a.s.disconnect();
+  netDrop(a.s);
   await until(() => ps[0].state.current !== a.seat, OFFLINE_TURN_MS + 1500);  // auto move
-  a.s.connect();
+  netBack(a.s);
   await new Promise((r) => a.s.once("connect", r));
   const res = await a.rejoin();
   assert.equal(res.seat, a.seat);
@@ -287,7 +288,7 @@ test("pending player still away at the next deal → loses the place, others pla
   const q = player("Q" + Math.random().toString(36).slice(2, 5));
   const r = await q.emit("joinRoom", { playerName: q.name, code: ps[0].code, accessToken: "t-" + q.name });
   Object.assign(q, { code: r.code, token: r.token, seat: r.seat });
-  q.s.disconnect();
+  netDrop(q.s);
   await until(() => ps[0].saw("playerOffline").length === 1);
   await move(ps);
   const s = cur(ps);
@@ -297,7 +298,7 @@ test("pending player still away at the next deal → loses the place, others pla
   await until(() => ps.every((p) => p.state.roundNum === 2 && p.hand.length >= 14));
   assert.equal(ps[0].state.players.length, 2);
   assert.equal(ps[0].saw("playerLeft").length, 1);
-  q.s.connect();
+  netBack(q.s);
   await new Promise((res) => q.s.once("connect", res));
   assert.ok((await q.rejoin()).error);
   close([...ps, q]);
