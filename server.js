@@ -823,11 +823,24 @@ io.on("connection",(socket)=>{
 
   // A player's connection came back (phone was locked / app in background):
   // the client sends the token it got when it joined and takes its seat again.
-  on("rejoinRoom",({code,token}={},cb)=>{
+  // Pika 11: also after a page refresh (fresh:true) — the page has no game state
+  // yet, so the server sends the table, my cards and the last result again.
+  on("rejoinRoom",({code,token,fresh}={},cb)=>{
     const reply=typeof cb==="function"?cb:()=>{};
+    if(typeof code!=="string"||typeof token!=="string"||token.length>64){ reply({error:"Nuk je më në këtë dhomë"}); return; }
     const r=rooms[code];
-    const p=r&&token&&[...r.players,...r.pending].find(x=>x.token===token);
+    const p=r&&[...r.players,...r.pending].find(x=>x.token===token);
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
+    // Pika 11: one connection = one seat; a connection already sitting elsewhere can't take this one
+    const other=getRoomBySocket(socket.id);
+    if(other&&other.code!==code){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
+    // Pika 11: the same seat opened in a second tab (or the old page still alive):
+    // the newest page plays, the older one is told and leaves the room's broadcasts.
+    // Same seat, same token → never a second player and never a second payment.
+    if(p.id&&p.id!==socket.id){
+      const old=io.sockets.sockets.get(p.id);
+      if(old){ old.emit("sessionTaken"); old.leave(code); }
+    }
     // Pika 09: many reconnects of one player in a short time (bad connection)
     const t=Date.now();
     p.rejoins=(p.rejoins||[]).filter(x=>t-x<10*60*1000); p.rejoins.push(t);
@@ -848,6 +861,12 @@ io.on("connection",(socket)=>{
     // Korrigjimi 01: the last confirmed balance again (may have been missed offline)
     if(wasOffline&&Number.isInteger(p.balance)) socket.emit("balanceUpdate",{balance:p.balance});
     io.to(code).emit("roomUpdate",roomInfo(code));
+    // Pika 11: a refreshed page has nothing on screen → the table as it is now
+    // (also between rounds and for a player waiting for the next round)
+    if(fresh===true&&r.started&&(pending||r.roundEnded)){
+      socket.emit("gameUpdate",gameState(r));
+      if(!pending) socket.emit("yourHand",{hand:p.hand});
+    }
     // Only during a running round: after the round, the next deal sends the new state
     if(r.started&&!pending&&!r.roundEnded){
       socket.emit("gameUpdate",gameState(r));
