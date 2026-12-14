@@ -66,15 +66,23 @@ function harness(env, { nodeArgs = [] } = {}) {
     h.URL = `http://127.0.0.1:${port}`;
     h.server = spawn(process.execPath, [...nodeArgs, path.join(__dirname, "..", "..", "server.js")], {
       env: { ...process.env, PORT: String(port), SUPABASE_URL: `http://127.0.0.1:${supa.address().port}`,
-        SUPABASE_SERVICE_ROLE_KEY: "test", TURN_TIMEOUT_MS: "60000", ...env },
+        SUPABASE_SERVICE_ROLE_KEY: "test", TURN_TIMEOUT_MS: "60000", MONITOR_SALT: "test-salt", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     h.server.stdout.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     h.server.stderr.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     await until(() => h.logs.some((l) => l.includes("port")));
   };
-  h.stop = () => { h.sockets.forEach((s) => s.close()); h.server.kill(); supa.close(); };
-  h.roomDeleted = (code) => h.logs.some((l) => l === `Room deleted: ${code}`);
+  h.stop = () => {
+    // MONITOR_DUMP=<file>: append every [MONITOR] report of this server (to look for false alarms)
+    if (process.env.MONITOR_DUMP) require("fs").appendFileSync(process.env.MONITOR_DUMP, h.logs.filter((l) => l.startsWith("[MONITOR] ")).map((l) => l + "\n").join(""));
+    h.sockets.forEach((s) => s.close()); h.server.kill(); supa.close();
+  };
+  // Pika 09: the log shows a room ref, never the room code
+  h.roomRef = (code) => "r" + require("crypto").createHmac("sha256", (env && env.MONITOR_SALT) || "test-salt").update(String(code)).digest("hex").slice(0, 8);
+  h.roomDeleted = (code) => h.logs.some((l) => l === `Room deleted: ${h.roomRef(code)}`);
+  // Pika 09: the [MONITOR] reports written so far
+  h.reports = () => h.logs.filter((l) => l.startsWith("[MONITOR] ")).map((l) => JSON.parse(l.slice(10)));
 
   h.player = (name) => {
     const p = { name, events: [], hand: [], state: null };

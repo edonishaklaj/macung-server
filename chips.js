@@ -1,6 +1,7 @@
 // Online chips live in Supabase (profiles.balance, in euro cents: 50 = €0.50). Players' browsers can't
 // change them; only this server can, with the service_role key, through the
 // apply_online_chips() database function. Guests (no account) aren't saved.
+const { report } = require("./monitor");
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://dswusdqjvifwodedbygg.supabase.co";
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
 
@@ -15,11 +16,16 @@ async function verifyUser(accessToken, fetchFn = fetch) {
     const res = await fetchFn(`${SUPABASE_URL}/auth/v1/user`, {
       headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${accessToken}` },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      // 401/403 = expired or wrong token (normal: plays as guest); anything else is the database
+      if (res.status !== 401 && res.status !== 403) report("ERROR", "auth.verify", "account check failed — player continues as guest", { status: res.status });
+      return null;
+    }
     const user = await res.json();
     return typeof user?.id === "string" && UUID.test(user.id) ? user.id : null;
   } catch (e) {
     console.log("verifyUser:", e.message);
+    report("ERROR", "auth.verify", "account check failed (database unreachable) — player continues as guest", { reason: e?.cause?.code || e?.code || e?.message });
     return null;
   }
 }
@@ -33,6 +39,7 @@ const RETRY_STATUS = new Set([429, 500, 503]);
 const RETRY_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const RETRY_DELAYS = String(process.env.CHIPS_RETRY_MS || "300,1000,3000").split(",").map(Number);
 async function callRpc(name, body, fetchFn, label) {
+  let lastStatus;
   for (let attempt = 0; ; attempt++) {
     let retry = false;
     try {
@@ -50,13 +57,20 @@ async function callRpc(name, body, fetchFn, label) {
         if (res.status === 204) return { ok: true, data: null };
         return { ok: true, data: await res.json() };
       }
+      lastStatus = res.status;
       console.log(`${label}:`, res.status, await res.text());
       retry = RETRY_STATUS.has(res.status);
     } catch (e) {
+      lastStatus = e?.cause?.code || e?.code || "network";
       console.log(`${label}:`, e.message);
       retry = RETRY_CODES.has(e?.cause?.code || e?.code);
     }
-    if (!retry || attempt >= RETRY_DELAYS.length) return { ok: false };
+    if (!retry || attempt >= RETRY_DELAYS.length) {
+      // Pika 09: chips/stats change not saved, even after trying again
+      report("ERROR", "db.rpc", `database call failed: ${name}`, { rpc: name, attempts: attempt + 1, status: lastStatus });
+      return { ok: false };
+    }
+    report("WARNING", "db.retry", `database call retried: ${name}`, { rpc: name, status: lastStatus });
     await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
   }
 }

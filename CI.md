@@ -22,3 +22,6 @@ Workflow: `.github/workflows/ci.yml` (emri **CI**, kontrolli **Server tests**).
 - Leje vetëm `contents: read`; asnjë sekret; `SUPABASE_*` dhe `ONESIGNAL_*` janë bosh në CI.
 - Testet përdorin serverin e vërtetë me Supabase të rremë (`tests/helpers/harness.js`): asnjë llogari ose bilanc real, asnjë push/email real.
 - `.github/workflows/claude-docs-check.yml` (branch-i i Codex) është i veçantë dhe nuk preket nga ky workflow.
+
+## Monitorimi
+Gabimet: shih `MONITORING.md` (Render Logs, kërko `[MONITOR]`).

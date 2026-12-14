@@ -9,12 +9,18 @@ const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomC
 const { cleanInput, EventLimiter } = require("./input");
 
 const { isAllowedOrigin } = require("./origins");
+const { report, roomRef, userRef, shortStack } = require("./monitor");
+const { checkRoom, watchRooms } = require("./gameCheck");
+const { ClientReports } = require("./clientReports");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
 const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
 app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
+// Pika 09: error reports from the game in the browser → server log ([MONITOR])
+const clientReports=new ClientReports({report,isAllowedOrigin});
+app.post("/client-errors",express.text({type:"*/*",limit:"16kb"}),(req,res)=>clientReports.handle(req,res));
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET","POST"] },
@@ -56,7 +62,7 @@ async function sendPush(userIds, title, message, fetchFn=fetch){
         url:"https://macung.com"
       })
     });
-  }catch(e){ console.log("Push error:",e.message); }
+  }catch(e){ console.log("Push error:",e.message); report("WARNING","push","push notification failed",{reason:e.message}); }
 }
 
 const rooms = {};
@@ -235,6 +241,9 @@ function broadcast(code){
   io.to(code).emit("gameUpdate",gameState(r));
   r.players.forEach(p=>io.to(p.id).emit("yourHand",{hand:p.hand}));
   scheduleAutoMove(r);
+  // Pika 09: only checks and reports, changes nothing
+  r.lastMoveAt=Date.now();
+  checkRoom(r,"broadcast");
 }
 
 // A4: how long a dropped player keeps the seat mid-round, and how long the
@@ -286,7 +295,7 @@ function autoMove(r,p){
       r.playerDiscards[p.seat].push(card);
     }
   }
-  console.log(p.disconnected?"Auto move for offline player:":"Auto move after turn timeout:",p.name);
+  console.log(p.disconnected?"Auto move for offline player:":"Auto move after turn timeout:",roomRef(r.code),"seat",p.seat);
   r.current=nextSeat(r.current,activeSeats(r));
   r.phase="draw";r.hasDrawn=false;
   broadcast(r.code);
@@ -326,6 +335,9 @@ function dealRound(code){
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
 // leaverVal: what a player who left mid-round pays (default: the same val).
 function settleRound(r, winnerSeat, val, leaverVal=val){
+  // Pika 09: a round must be paid once; a second payment is reported (not stopped)
+  if(r.settledRound===r.roundNum) report("CRITICAL","chips.double","round paid twice",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat});
+  r.settledRound=r.roundNum;
   const payments={};
   let gain=r.surrenderPot;
   // B6: players who left in the middle of this round lose like everyone else
@@ -376,10 +388,13 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     // it is logged (UNPAID) so it can be fixed by hand.
     const paid=await payAccount(winner, due);
     const won=paid?due:0;
-    if(!paid) console.error(`UNPAID: winner ${winner.userId} should get ${due} (room ${code}, round ${roundNum})`);
+    if(!paid) report("CRITICAL","chips.unpaid","UNPAID: winner did not get the chips (fix by hand)",{user:userRef(winner.userId),due,room:roomRef(code),round:roundNum});
     // B7: stats are saved here, never by the browser
-    if(winner?.userId) recordOnlineRound(winner.userId, true, won);
-    loserSeats.forEach((x,i)=>{ if(x.userId) recordOnlineRound(x.userId, false, amounts[i]); });
+    const stat=(userId,isWin,amount)=>recordOnlineRound(userId,isWin,amount).then(ok=>{
+      if(!ok) report("ERROR","stats.save","round stats not saved",{user:userRef(userId),round:roundNum,room:roomRef(code)});
+    });
+    if(winner?.userId) stat(winner.userId, true, won);
+    loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i]); });
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -388,7 +403,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     // Only guests at the table → no account money moved; the table amounts stay
     if(!winner?.userId&&!loserSeats.some(x=>x.account)) return;
     io.to(code).emit("paymentsSettled",{roundNum,payments:real});
-  }).catch(e=>console.error("settleRound:",e));
+  }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)}));
   r.roundEnded=true;
   r.phase="ended";
   return payments;
@@ -399,6 +414,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
 function chargeAccount(p, amount){
   if(!p||!p.userId||!(amount>0)) return Promise.resolve(0);
   return debitChips(p.userId, amount).then(({debited,balance})=>{
+    if(balance!==null&&balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
     if(balance!==null) io.to(p.id).emit("balanceUpdate",{balance});
     return debited;
   });
@@ -411,6 +427,7 @@ function payAccount(p, delta){
   if(!p||!p.userId||!delta) return Promise.resolve(true);
   return applyChips(p.userId, delta).then(balance=>{
     if(balance===null) return false;
+    if(balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
     io.to(p.id).emit("balanceUpdate",{balance});
     return true;
   });
@@ -464,11 +481,21 @@ function safeHandler(event, fn, limiter, onFlood){
     if("tableId" in raw&&data.tableId===null){ cb({error:"Tavolinë e panjohur"}); return; }
     try{
       const res=fn(data,cb);
-      if(res&&typeof res.catch==="function") res.catch(e=>console.error(`Gabim te "${event}":`,e));
+      if(res&&typeof res.catch==="function") res.catch(e=>handlerError(event,e,data));
     }catch(e){
-      console.error(`Gabim te "${event}":`,e);
+      handlerError(event,e,data);
     }
   };
+}
+
+// Pika 09: an error inside a game event, reported with the part of the game it hit
+const EVENT_CAT={createRoom:"room.create",findRoom:"room.create",joinRoom:"room.join",rejoinRoom:"reconnect",
+  startGame:"round.deal",newRound:"round.start",drawDeck:"game.move",drawDiscard:"game.move",discardCard:"game.move",
+  surrender:"game.move",finishGame:"round.end",leaveRoom:"room.leave",disconnect:"room.leave"};
+function handlerError(event,e,data){
+  const r=data&&typeof data.code==="string"?rooms[data.code]:null;
+  report("ERROR",EVENT_CAT[event]||"socket.handler",`error in "${event}": ${e&&e.message}`,
+    {event,stack:shortStack(e),room:r?roomRef(r.code):undefined,phase:r?.phase,players:r?.players.length});
 }
 
 // Pika 03: a room is deleted only when nobody in it is online and every kept
@@ -481,7 +508,7 @@ function deleteRoom(r){
   if(r.abandonTimer){ clearTimeout(r.abandonTimer); r.abandonTimer=null; }
   [...r.players,...r.pending].forEach(p=>{ if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; } });
   if(rooms[r.code]===r) delete rooms[r.code];
-  console.log(`Room deleted: ${r.code}`);
+  console.log(`Room deleted: ${roomRef(r.code)}`);
 }
 function checkAbandoned(r){
   if(r.abandonTimer){ clearTimeout(r.abandonTimer); r.abandonTimer=null; }
@@ -736,6 +763,8 @@ io.on("connection",(socket)=>{
     // Only on the player's own turn with 15 cards (after drawing, before
     // discarding), and only with a hand that really is Maçung / Kent
     const hand=orderedHand(p, localHand);
+    // Pika 09: the screen showed cards the server doesn't have for this player
+    if(!hand&&r.current===p.seat) report("WARNING","sync.hand","player's screen and server disagree on the hand",{room:roomRef(code),seat:p.seat,round:r.roundNum});
     const valid=r.current===p.seat&&r.phase==="discard"&&p.hand.length===15&&hand&&
       (kind==="macung"?isMacung(hand):(isKent(hand)||isMacung(hand)));
     if(!valid){
@@ -770,6 +799,10 @@ io.on("connection",(socket)=>{
     const r=rooms[code];
     const p=r&&token&&[...r.players,...r.pending].find(x=>x.token===token);
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
+    // Pika 09: many reconnects of one player in a short time (bad connection)
+    const t=Date.now();
+    p.rejoins=(p.rejoins||[]).filter(x=>t-x<10*60*1000); p.rejoins.push(t);
+    if(p.rejoins.length===5) report("WARNING","reconnect.repeated","player reconnected 5 times in 10 minutes",{room:roomRef(code),seat:p.seat});
     const wasOffline=p.disconnected;
     p.id=socket.id;
     p.disconnected=false;
@@ -983,8 +1016,13 @@ io.on("connection",(socket)=>{
 });
 
 // Last safety net: log anything that still slips through instead of exiting
-process.on("uncaughtException",e=>console.error("uncaughtException:",e));
-process.on("unhandledRejection",e=>console.error("unhandledRejection:",e));
+process.on("uncaughtException",e=>{ console.error("uncaughtException:",e); report("CRITICAL","server.crash","uncaughtException: "+(e&&e.message),{stack:shortStack(e)}); });
+process.on("unhandledRejection",e=>{ console.error("unhandledRejection:",e); report("CRITICAL","server.crash","unhandledRejection: "+(e&&e.message),{stack:shortStack(e)}); });
+io.engine.on("connection_error",e=>report("WARNING","socket.connect","socket.io connection error: "+(e&&e.message),{status:e&&e.code}));
+
+// Pika 09: tables that stopped moving
+const watchdog=setInterval(()=>watchRooms(rooms,{turnMs:Math.max(TURN_TIMEOUT_MS,OFFLINE_TURN_MS)}),Number(process.env.MONITOR_WATCH_MS)||30000);
+if(watchdog.unref) watchdog.unref();
 
 const PORT=process.env.PORT||3001;
 server.listen(PORT,()=>console.log(`Macung server on port ${PORT}`));

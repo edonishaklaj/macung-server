@@ -205,7 +205,10 @@ test("11. Database keeps failing: no success is reported — the screens get wha
   const real = ps[0].saw("paymentsSettled")[0].data.payments;
   assert.equal(real[d.seat], 0, "the winner is not told they got chips that were not saved");
   assert.equal(h.balanceOf(d), 10000);
-  assert.ok(h.logs.some((l) => l.includes("UNPAID") && l.includes(uid(d)) && l.includes("500")), "logged for a manual fix");
+  // Pika 09: logged for a manual fix — the account as a ref (sha256), never the id itself
+  const ref = "u" + require("crypto").createHash("sha256").update(uid(d)).digest("hex").slice(0, 12);
+  assert.ok(h.logs.some((l) => l.includes("UNPAID") && l.includes(ref) && l.includes("500")), "logged for a manual fix");
+  assert.ok(!h.logs.some((l) => l.includes("UNPAID") && l.includes(uid(d))), "the account id itself is not in the log");
   const rec = calls("record_online_round", [d]);
   await until(() => calls("record_online_round", [d]).length === 1);
   assert.equal(calls("record_online_round", [d])[0].body.p_amount, 0, "stats count only what was saved");
