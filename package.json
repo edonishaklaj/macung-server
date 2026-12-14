@@ -1,9 +1,10 @@
 {
   "name": "macung-server",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Serveri online i lojës Maçung (Express + Socket.IO)",
+  "main": "server.js",
   "scripts": {
+    "start": "node server.js",
     "test": "node --test --test-timeout=300000 tests/*.test.js"
   },
   "keywords": [],
