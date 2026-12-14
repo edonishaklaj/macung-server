@@ -138,6 +138,16 @@ function harness(env, { nodeArgs = [] } = {}) {
       await new Promise((r) => p.s.once("connect", r));
       return p.rejoin();
     };
+    // Pika 12: the page is refreshed — a new connection with no table, which
+    // takes the seat again with the stored token (Pika 11, fresh rejoin)
+    p.refresh = async () => {
+      netDrop(p.s);
+      await wait(20);
+      p.hand = []; p.state = null;
+      p.connect();
+      await new Promise((r) => p.s.once("connect", r));
+      return p.emit("rejoinRoom", { code: p.code, token: p.token, fresh: true }).then((res) => (p.rejoinRes = res));
+    };
     p.saw = (ev) => p.events.filter((e) => e.ev === ev);
     p.connect();
     return p;
