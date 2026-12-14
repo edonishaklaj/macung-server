@@ -1,0 +1,30 @@
+# Dependencies (instalohen me `npm ci` / `npm install`)
+node_modules/
+
+# Variabla ambienti / sekrete (vetëm .env.example versionohet)
+.env
+.env.*
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Teste / coverage / raporte
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Cache / skedarë të përkohshëm
+.cache/
+tmp/
+*.tmp
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
