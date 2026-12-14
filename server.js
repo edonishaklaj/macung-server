@@ -135,6 +135,7 @@ function newRoom(tableId){
     surrenderFees:{},
     surrenderPot:0,         // fees paid this round, go to the round winner
     surrenderDebits:{},     // seat → promise of the fee really taken from the account
+    surrenderUsers:{},      // seat → account of who surrendered (stats if they leave)
   };
 }
 
@@ -289,6 +290,7 @@ function dealRound(code){
   r.surrenderFees={};
   r.surrenderPot=0;
   r.surrenderDebits={};
+  r.surrenderUsers={};
   r.leavers=[];   // B6: left this round without surrendering → still pay at the end
   r.players.forEach(p=>{p.hand=[];});
 
@@ -345,14 +347,21 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   // it still goes to the winner (it is part of surrenderPot above)
   Object.keys(r.surrenderDebits||{}).map(Number).forEach(seat=>{
     if(seat===winnerSeat||!r.surrendered.has(seat)||r.players.some(p=>p.seat===seat)) return;
-    loserSeats.push({seat,account:false});
+    // Pika 06: their loss is still saved in their stats (once); the seat is
+    // left out of the amounts on screen (someone else may sit there now)
+    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null});
     taken.push(r.surrenderDebits[seat]);
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
-  Promise.all(taken).then(amounts=>{
-    const won=amounts.reduce((a,b)=>a+b,0);
-    payAccount(winner, won);
+  Promise.all(taken).then(async amounts=>{
+    const due=amounts.reduce((a,b)=>a+b,0);
+    // Pika 06: what the winner's account really got. If the database refused
+    // it (even after trying again), the screens are not told it was paid and
+    // it is logged (UNPAID) so it can be fixed by hand.
+    const paid=await payAccount(winner, due);
+    const won=paid?due:0;
+    if(!paid) console.error(`UNPAID: winner ${winner.userId} should get ${due} (room ${code}, round ${roundNum})`);
     // B7: stats are saved here, never by the browser
     if(winner?.userId) recordOnlineRound(winner.userId, true, won);
     loserSeats.forEach((x,i)=>{ if(x.userId) recordOnlineRound(x.userId, false, amounts[i]); });
@@ -381,11 +390,14 @@ function chargeAccount(p, amount){
 }
 
 // Saves a player's chips change to their account (guests: nothing saved)
-// and sends them the new balance
+// and sends them the new balance. Resolves to false only if an account's
+// change could not be saved.
 function payAccount(p, delta){
-  if(!p||!p.userId||!delta) return;
-  applyChips(p.userId, delta).then(balance=>{
-    if(balance!==null) io.to(p.id).emit("balanceUpdate",{balance});
+  if(!p||!p.userId||!delta) return Promise.resolve(true);
+  return applyChips(p.userId, delta).then(balance=>{
+    if(balance===null) return false;
+    io.to(p.id).emit("balanceUpdate",{balance});
+    return true;
   });
 }
 
@@ -693,6 +705,7 @@ io.on("connection",(socket)=>{
     r.surrenderPot+=table.surrender;
     r.scores[p.seat]+=table.surrender;
     r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender);
+    r.surrenderUsers[p.seat]=p.userId||null;
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }

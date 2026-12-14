@@ -1,4 +1,5 @@
 process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-key";
+process.env.CHIPS_RETRY_MS = "5,5,5";
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { verifyUser, applyChips } = require("../chips");
@@ -78,4 +79,40 @@ test("recordOnlineRound: guests and errors save nothing", async () => {
   assert.equal(called, false);
   assert.equal(await recordOnlineRound(ID, false, 100, reply(false, { msg: "denied" })), false);
   assert.equal(await recordOnlineRound(ID, false, 100, async () => { throw new Error("offline"); }), false);
+});
+
+// Pika 06: a database call is tried again only when it surely changed nothing
+test("retries: 429/500/503 and an unreachable server are tried again; 504, timeouts and cut connections never", async () => {
+  const seq = (...answers) => {
+    let i = 0;
+    const f = async () => {
+      f.calls = (f.calls || 0) + 1;
+      const a = answers[Math.min(i++, answers.length - 1)];
+      if (a instanceof Error) throw a;
+      return { ok: a === 200, status: a, json: async () => 700, text: async () => "x" };
+    };
+    return f;
+  };
+  const err = (code) => Object.assign(new Error("fetch failed"), { cause: { code } });
+  let f = seq(503, 200);
+  assert.equal(await applyChips(ID, 100, f), 700); assert.equal(f.calls, 2);
+  f = seq(500, 429, 200);
+  assert.equal(await applyChips(ID, 100, f), 700); assert.equal(f.calls, 3);
+  f = seq(err("ECONNREFUSED"), 200);
+  assert.equal(await applyChips(ID, 100, f), 700); assert.equal(f.calls, 2);
+  // may already be saved → never twice
+  for (const a of [504, 502, 401, err("ECONNRESET"), err("UND_ERR_HEADERS_TIMEOUT"), new Error("aborted")]) {
+    f = seq(a, 200);
+    assert.equal(await applyChips(ID, 100, f), null); assert.equal(f.calls, 1);
+  }
+  // gives up after a few tries
+  f = seq(503);
+  assert.equal(await applyChips(ID, 100, f), null); assert.equal(f.calls, 4);
+  const { debitChips, recordOnlineRound } = require("../chips");
+  f = seq(503, 200);
+  f.json = undefined;
+  const g = async (...a) => { const r = await f(...a); return r.ok ? { ...r, json: async () => ({ debited: 100, balance: 0 }) } : r; };
+  assert.deepEqual(await debitChips(ID, 100, g), { debited: 100, balance: 0 });
+  // record_online_round returns nothing: a 204 answer is a success
+  assert.equal(await recordOnlineRound(ID, true, 5, async () => ({ ok: true, status: 204, json: async () => { throw new Error("no body"); } })), true);
 });

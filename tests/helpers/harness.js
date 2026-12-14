@@ -17,12 +17,15 @@ async function until(fn, ms = 4000) {
 }
 
 function harness(env, { nodeArgs = [] } = {}) {
-  const h = { balances: {}, ids: {}, logs: [], sockets: [] };
+  // Pika 06: rpc = every database call the server made (test accounts only);
+  // opening = starting balance per token; hook(fn, body) may answer
+  // {status} (an error) and/or {delay} (a slow database) for one call
+  const h = { balances: {}, ids: {}, logs: [], sockets: [], rpc: [], opening: {}, hook: null };
   const uid = (token) => {
     if (!h.ids[token]) {
       const n = String(Object.keys(h.ids).length + 1).padStart(12, "0");
       h.ids[token] = `00000000-0000-4000-8000-${n}`;
-      h.balances[h.ids[token]] = 10000;
+      h.balances[h.ids[token]] = h.opening[token] ?? 10000;
     }
     return h.ids[token];
   };
@@ -33,20 +36,29 @@ function harness(env, { nodeArgs = [] } = {}) {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      send.fail = (status) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end('{"message":"test error"}'); };
       if (req.url === "/auth/v1/user") return send({ id: uid(req.headers.authorization.slice(7)) });
       const b = body ? JSON.parse(body) : {};
-      if (req.url.endsWith("/debit_online_chips")) {
-        const d = Math.min(h.balances[b.p_user] || 0, b.p_amount);
-        h.balances[b.p_user] -= d;
-        return send({ debited: d, balance: h.balances[b.p_user] });
-      }
-      if (req.url.endsWith("/apply_online_chips")) {
-        h.balances[b.p_user] = (h.balances[b.p_user] || 0) + b.p_delta;
-        return send(h.balances[b.p_user]);
-      }
-      return send(true);
+      const fn = req.url.split("/").pop();
+      const how = (h.hook && h.hook(fn, b)) || {};
+      setTimeout(() => answer(fn, b, how, send), how.delay || 0);
     });
   });
+  // Like the SQL functions: never below 0, a failed call changes nothing
+  function answer(fn, b, how, send) {
+    if (how.status) { h.rpc.push({ fn, body: b, failed: how.status }); return send.fail(how.status); }
+    h.rpc.push({ fn, body: b });
+    if (fn === "debit_online_chips") {
+      const d = Math.min(h.balances[b.p_user] || 0, b.p_amount);
+      h.balances[b.p_user] -= d;
+      return send({ debited: d, balance: h.balances[b.p_user] });
+    }
+    if (fn === "apply_online_chips") {
+      h.balances[b.p_user] = Math.max(0, (h.balances[b.p_user] || 0) + b.p_delta);
+      return send(h.balances[b.p_user]);
+    }
+    return send(true);
+  }
 
   h.start = async () => {
     await new Promise((r) => supa.listen(0, r));
@@ -58,6 +70,7 @@ function harness(env, { nodeArgs = [] } = {}) {
       stdio: ["ignore", "pipe", "pipe"],
     });
     h.server.stdout.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
+    h.server.stderr.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     await until(() => h.logs.some((l) => l.includes("port")));
   };
   h.stop = () => { h.sockets.forEach((s) => s.close()); h.server.kill(); supa.close(); };
@@ -91,13 +104,21 @@ function harness(env, { nodeArgs = [] } = {}) {
     return p;
   };
 
-  h.table = async (n = 3, tableId = 1) => {
+  // Pika 06: guests = indexes of players without an account (no token);
+  // balances = starting balance per player index (accounts only)
+  h.table = async (n = 3, tableId = 1, { guests = [], balances = [] } = {}) => {
     const ps = [];
-    for (let i = 0; i < n; i++) ps.push(h.player(`P${i}${Math.random().toString(36).slice(2, 6)}`));
-    const r0 = await ps[0].emit("createRoom", { playerName: ps[0].name, tableId, accessToken: "t-" + ps[0].name });
+    for (let i = 0; i < n; i++) {
+      const p = h.player(`P${i}${Math.random().toString(36).slice(2, 6)}`);
+      p.guest = guests.includes(i);
+      if (balances[i] !== undefined) h.opening["t-" + p.name] = balances[i];
+      ps.push(p);
+    }
+    const tok = (p) => (p.guest ? undefined : "t-" + p.name);
+    const r0 = await ps[0].emit("createRoom", { playerName: ps[0].name, tableId, accessToken: tok(ps[0]) });
     Object.assign(ps[0], { code: r0.code, token: r0.token, seat: r0.seat });
     for (const p of ps.slice(1)) {
-      const r = await p.emit("joinRoom", { playerName: p.name, code: r0.code, accessToken: "t-" + p.name });
+      const r = await p.emit("joinRoom", { playerName: p.name, code: r0.code, accessToken: tok(p) });
       Object.assign(p, { code: r.code, token: r.token, seat: r.seat });
     }
     ps[0].s.emit("startGame", { code: r0.code });

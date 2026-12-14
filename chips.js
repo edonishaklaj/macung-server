@@ -24,30 +24,49 @@ async function verifyUser(accessToken, fetchFn = fetch) {
   }
 }
 
+// Pika 06: one call to a database function. A call is tried again (a few
+// times, a little later) only when it surely changed nothing: the database
+// answered 429/500/503 (the function's transaction was rolled back), or the
+// server could not be reached at all. A timeout or a cut connection is never
+// retried — the change may already be saved, and doing it twice would pay twice.
+const RETRY_STATUS = new Set([429, 500, 503]);
+const RETRY_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+const RETRY_DELAYS = String(process.env.CHIPS_RETRY_MS || "300,1000,3000").split(",").map(Number);
+async function callRpc(name, body, fetchFn, label) {
+  for (let attempt = 0; ; attempt++) {
+    let retry = false;
+    try {
+      const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+        method: "POST",
+        headers: {
+          apikey: SERVICE_KEY,
+          Authorization: `Bearer ${SERVICE_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        // a function that returns nothing (record_online_round) may answer 204 with no body
+        if (res.status === 204) return { ok: true, data: null };
+        return { ok: true, data: await res.json() };
+      }
+      console.log(`${label}:`, res.status, await res.text());
+      retry = RETRY_STATUS.has(res.status);
+    } catch (e) {
+      console.log(`${label}:`, e.message);
+      retry = RETRY_CODES.has(e?.cause?.code || e?.code);
+    }
+    if (!retry || attempt >= RETRY_DELAYS.length) return { ok: false };
+    await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
+  }
+}
+
 // Adds delta (may be negative) to the account's online chips. Returns the new
 // balance, or null if nothing was saved.
 async function applyChips(userId, delta, fetchFn = fetch) {
   if (!SERVICE_KEY || !userId || !Number.isInteger(delta) || delta === 0) return null;
-  try {
-    const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/apply_online_chips`, {
-      method: "POST",
-      headers: {
-        apikey: SERVICE_KEY,
-        Authorization: `Bearer ${SERVICE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ p_user: userId, p_delta: delta }),
-    });
-    if (!res.ok) {
-      console.log("applyChips:", res.status, await res.text());
-      return null;
-    }
-    const balance = await res.json();
-    return Number.isInteger(balance) ? balance : null;
-  } catch (e) {
-    console.log("applyChips:", e.message);
-    return null;
-  }
+  const out = await callRpc("apply_online_chips", { p_user: userId, p_delta: delta }, fetchFn, "applyChips");
+  return out.ok && Number.isInteger(out.data) ? out.data : null;
 }
 
 // Takes up to `amount` from the account's online chips (never below 0) in one
@@ -56,53 +75,20 @@ async function applyChips(userId, delta, fetchFn = fetch) {
 async function debitChips(userId, amount, fetchFn = fetch) {
   const none = { debited: 0, balance: null };
   if (!SERVICE_KEY || !userId || !Number.isInteger(amount) || amount <= 0) return none;
-  try {
-    const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/debit_online_chips`, {
-      method: "POST",
-      headers: {
-        apikey: SERVICE_KEY,
-        Authorization: `Bearer ${SERVICE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ p_user: userId, p_amount: amount }),
-    });
-    if (!res.ok) {
-      console.log("debitChips:", res.status, await res.text());
-      return none;
-    }
-    const out = await res.json();
-    const debited = Number.isInteger(out?.debited) ? Math.max(0, Math.min(out.debited, amount)) : 0;
-    const balance = Number.isInteger(out?.balance) ? out.balance : null;
-    return { debited, balance };
-  } catch (e) {
-    console.log("debitChips:", e.message);
-    return none;
-  }
+  const res = await callRpc("debit_online_chips", { p_user: userId, p_amount: amount }, fetchFn, "debitChips");
+  if (!res.ok) return none;
+  const out = res.data;
+  const debited = Number.isInteger(out?.debited) ? Math.max(0, Math.min(out.debited, amount)) : 0;
+  const balance = Number.isInteger(out?.balance) ? out.balance : null;
+  return { debited, balance };
 }
 
 // B7: stats of a finished online round (wins/losses/rounds/earned/lost) are
 // written by the server only. amount = cents that really moved for this player.
 async function recordOnlineRound(userId, won, amount, fetchFn = fetch) {
   if (!SERVICE_KEY || !userId) return false;
-  try {
-    const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/record_online_round`, {
-      method: "POST",
-      headers: {
-        apikey: SERVICE_KEY,
-        Authorization: `Bearer ${SERVICE_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ p_user: userId, p_won: !!won, p_amount: Math.max(0, Math.round(amount) || 0) }),
-    });
-    if (!res.ok) {
-      console.log("recordOnlineRound:", res.status, await res.text());
-      return false;
-    }
-    return true;
-  } catch (e) {
-    console.log("recordOnlineRound:", e.message);
-    return false;
-  }
+  const body = { p_user: userId, p_won: !!won, p_amount: Math.max(0, Math.round(amount) || 0) };
+  return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound")).ok;
 }
 
 module.exports = { verifyUser, applyChips, debitChips, recordOnlineRound };
