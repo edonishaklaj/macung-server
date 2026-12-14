@@ -28,8 +28,10 @@ Render i ruan logjet për kohë të kufizuar (sipas planit; në planin aktual rr
 ## Kategoritë
 | Kategoria | Nivel | Kur |
 |---|---|---|
-| `chips.unpaid` | CRITICAL | fituesi nuk i mori chips (rregullim me dorë) |
-| `chips.double` | CRITICAL | i njëjti raund paguhet 2 herë |
+| `chips.unpaid` | CRITICAL | fituesi **me siguri** nuk i mori chips (`result: failed`) → rregullim me dorë **një herë** |
+| `chips.unknown` | CRITICAL | pagesa (`kind: credit`) ose tërheqja (`kind: debit`) **mund** të jetë ruajtur → **mos e rregullo** pa kontrolluar `op` në databazë |
+| `chips.not_charged` | ERROR | humbësit me siguri nuk iu morën chips (databaza refuzoi) |
+| `chips.double` | CRITICAL | u tentua të paguhej i njëjti raund 2 herë — e dyta u ndal |
 | `chips.negative` | CRITICAL | bilanc negativ |
 | `game.stuck` | CRITICAL | raund pa lëvizje më gjatë se kohëmatësit + 30 s |
 | `game.turn` | CRITICAL | radha s'i përket asnjë lojtari aktiv |
@@ -49,3 +51,12 @@ Një shkëputje e vetme e internetit **nuk** raportohet. Raportohen vetëm: 4 sh
 - Server: max 60 rreshta/min. `/client-errors`: vetëm nga faqet e lojës, 16 KB, 10 raporte/kërkesë, 30 kërkesa/10 min për adresë (adresa nuk shkruhet).
 - Shfletuesi: max 30 gabime të ndryshme për hapje faqeje, një dërgim çdo 30 s vetëm kur ka diçka të re.
 - Monitorimi vetëm raporton; nuk ndryshon lojën. Nëse dështon, loja vazhdon.
+
+## Korrigjimi 01 – pagesat e dyshimta
+
+- `UNPAID` = asgjë nuk u ruajt (përgjigje 4xx ose serveri s'u arrit). Rregullohet me dorë një herë.
+- `UNKNOWN` = përgjigja humbi (5xx, timeout, lidhje e ndërprerë). Serveri **nuk e përsërit** me funksionet e vjetra.
+  Kontrollo bilancin / `online_chip_ops` (me migrimin) para çdo rregullimi.
+- Çdo hap ka `op` (`<dhoma>-<raundi>-<lloji>-<vendi>`; s=dorëzim, l=humbës, x=doli, w=fitues, t=statistika).
+- Me migrimin `20261214120000_chips_idempotency.sql` + `CHIPS_IDEMPOTENT=1`, databaza e ruan çdo `op` një herë,
+  prandaj serveri përsërit me siguri edhe rastet e panjohura.

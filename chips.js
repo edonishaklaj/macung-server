@@ -30,79 +30,111 @@ async function verifyUser(accessToken, fetchFn = fetch) {
   }
 }
 
-// Pika 06: one call to a database function. A call is tried again (a few
-// times, a little later) only when it surely changed nothing: the database
-// answered 429/500/503 (the function's transaction was rolled back), or the
-// server could not be reached at all. A timeout or a cut connection is never
-// retried — the change may already be saved, and doing it twice would pay twice.
-const RETRY_STATUS = new Set([429, 500, 503]);
-const RETRY_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
+// Korrigjimi 01: every money call ends in one of three states:
+//   ok      – the database confirmed it (and its answer was read)
+//   failed  – it surely changed nothing (server not reached, or refused it:
+//             a 4xx answer, the function's transaction was rolled back)
+//   unknown – it may or may not be saved: a 5xx/408 answer (it can come from a
+//             proxy after the database already saved it), a timeout, a cut
+//             connection, or a success whose answer could not be read.
+// "unknown" is never retried with the old database functions (it could pay
+// twice). With CHIPS_IDEMPOTENT=1 (after the migration
+// 20261214120000_chips_idempotency.sql is applied) every call carries an
+// operation id (op); the database saves each op once and answers a repeat
+// with the first result, so then unknown/429/unreachable are retried safely.
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const RETRY_DELAYS = String(process.env.CHIPS_RETRY_MS || "300,1000,3000").split(",").map(Number);
-async function callRpc(name, body, fetchFn, label) {
-  let lastStatus;
+const TIMEOUT_MS = Number(process.env.CHIPS_TIMEOUT_MS) || 15000;
+const IDEMPOTENT = process.env.CHIPS_IDEMPOTENT === "1";
+
+function classifyStatus(status) {
+  if (status === 408 || status >= 500) return "unknown";
+  return "failed"; // 4xx: refused, nothing saved (429 = not processed, may try again)
+}
+
+async function callRpc(name, body, fetchFn, label, op) {
+  const idem = IDEMPOTENT && !!op;
+  const fn = idem ? name + "_once" : name;
+  const payload = idem ? { p_op: op, ...body } : body;
+  let lastStatus, sawUnknown = false;
   for (let attempt = 0; ; attempt++) {
-    let retry = false;
+    let state, retry = false;
     try {
-      const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+      const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
         method: "POST",
         headers: {
           apikey: SERVICE_KEY,
           Authorization: `Bearer ${SERVICE_KEY}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (res.ok) {
         // a function that returns nothing (record_online_round) may answer 204 with no body
-        if (res.status === 204) return { ok: true, data: null };
-        return { ok: true, data: await res.json() };
+        if (res.status === 204) return { status: "ok", data: null, op };
+        try { return { status: "ok", data: await res.json(), op }; }
+        catch (e) { lastStatus = "unreadable"; state = "unknown"; }
+      } else {
+        lastStatus = res.status;
+        console.log(`${label}:`, res.status, await res.text().catch(() => ""));
+        state = classifyStatus(res.status);
+        retry = res.status === 429 || (idem && state === "unknown");
       }
-      lastStatus = res.status;
-      console.log(`${label}:`, res.status, await res.text());
-      retry = RETRY_STATUS.has(res.status);
     } catch (e) {
-      lastStatus = e?.cause?.code || e?.code || "network";
+      const code = e?.cause?.code || e?.code || e?.name || "network";
+      lastStatus = code;
       console.log(`${label}:`, e.message);
-      retry = RETRY_CODES.has(e?.cause?.code || e?.code);
+      state = NOT_SENT.has(code) ? "failed" : "unknown";
+      retry = state === "failed" || idem;
     }
+    if (state === "unknown") sawUnknown = true;
     if (!retry || attempt >= RETRY_DELAYS.length) {
-      // Pika 09: chips/stats change not saved, even after trying again
-      report("ERROR", "db.rpc", `database call failed: ${name}`, { rpc: name, attempts: attempt + 1, status: lastStatus });
-      return { ok: false };
+      const status = sawUnknown ? "unknown" : "failed";
+      // Pika 09: chips/stats change not confirmed, even after trying again
+      report("ERROR", "db.rpc", `database call ${status}: ${name}`, { rpc: name, attempts: attempt + 1, status: lastStatus, result: status, op });
+      return { status, data: null, op };
     }
-    report("WARNING", "db.retry", `database call retried: ${name}`, { rpc: name, status: lastStatus });
+    report("WARNING", "db.retry", `database call retried: ${name}`, { rpc: name, status: lastStatus, op });
     await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
   }
 }
 
-// Adds delta (may be negative) to the account's online chips. Returns the new
-// balance, or null if nothing was saved.
-async function applyChips(userId, delta, fetchFn = fetch) {
-  if (!SERVICE_KEY || !userId || !Number.isInteger(delta) || delta === 0) return null;
-  const out = await callRpc("apply_online_chips", { p_user: userId, p_delta: delta }, fetchFn, "applyChips");
-  return out.ok && Number.isInteger(out.data) ? out.data : null;
+const parseBalance = (d) => (Number.isInteger(d) ? d : Number.isInteger(d?.balance) ? d.balance : null);
+
+// Adds delta (may be negative) to the account's online chips.
+// Returns {status, balance}; balance is null unless status is "ok".
+async function applyChips(userId, delta, fetchFn = fetch, op) {
+  if (!SERVICE_KEY || !userId || !Number.isInteger(delta) || delta === 0) return { status: "skipped", balance: null };
+  const out = await callRpc("apply_online_chips", { p_user: userId, p_delta: delta }, fetchFn, "applyChips", op);
+  if (out.status !== "ok") return { status: out.status, balance: null };
+  const balance = parseBalance(out.data);
+  // saved, but the answer is not what we expect → we can't say how much
+  return balance === null ? { status: "unknown", balance: null } : { status: "ok", balance };
 }
 
 // Takes up to `amount` from the account's online chips (never below 0) in one
-// database step. Returns {debited, balance}: debited is what was really taken
-// (0 for guests and on errors), so a winner is only paid money that exists.
-async function debitChips(userId, amount, fetchFn = fetch) {
-  const none = { debited: 0, balance: null };
-  if (!SERVICE_KEY || !userId || !Number.isInteger(amount) || amount <= 0) return none;
-  const res = await callRpc("debit_online_chips", { p_user: userId, p_amount: amount }, fetchFn, "debitChips");
-  if (!res.ok) return none;
+// database step. Returns {status, debited, balance}: debited is what was
+// surely taken (0 for guests, on errors and when unknown), so a winner is only
+// paid money that is confirmed.
+async function debitChips(userId, amount, fetchFn = fetch, op) {
+  if (!SERVICE_KEY || !userId || !Number.isInteger(amount) || amount <= 0) return { status: "skipped", debited: 0, balance: null };
+  const res = await callRpc("debit_online_chips", { p_user: userId, p_amount: amount }, fetchFn, "debitChips", op);
+  if (res.status !== "ok") return { status: res.status, debited: 0, balance: null };
   const out = res.data;
-  const debited = Number.isInteger(out?.debited) ? Math.max(0, Math.min(out.debited, amount)) : 0;
+  if (!Number.isInteger(out?.debited)) return { status: "unknown", debited: 0, balance: null };
+  const debited = Math.max(0, Math.min(out.debited, amount));
   const balance = Number.isInteger(out?.balance) ? out.balance : null;
-  return { debited, balance };
+  return { status: "ok", debited, balance };
 }
 
 // B7: stats of a finished online round (wins/losses/rounds/earned/lost) are
 // written by the server only. amount = cents that really moved for this player.
-async function recordOnlineRound(userId, won, amount, fetchFn = fetch) {
-  if (!SERVICE_KEY || !userId) return false;
+// Returns "ok" | "failed" | "unknown" | "skipped".
+async function recordOnlineRound(userId, won, amount, fetchFn = fetch, op) {
+  if (!SERVICE_KEY || !userId) return "skipped";
   const body = { p_user: userId, p_won: !!won, p_amount: Math.max(0, Math.round(amount) || 0) };
-  return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound")).ok;
+  return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound", op)).status;
 }
 
 module.exports = { verifyUser, applyChips, debitChips, recordOnlineRound };

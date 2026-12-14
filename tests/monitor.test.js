@@ -174,8 +174,8 @@ test("10. Browser reports: at most 30 requests per address per 10 minutes; the g
   ps.forEach((p) => p.s.disconnect());
 });
 
-test("11. Failed payment (database answers 503) → CRITICAL UNPAID with refs only, retries as WARNING", async () => {
-  h.hook = (fn) => (fn === "apply_online_chips" ? { status: 503 } : null);
+test("11. Failed payment (database answers 429 every time) → CRITICAL UNPAID with refs only, retries as WARNING", async () => {
+  h.hook = (fn) => (fn === "apply_online_chips" ? { status: 429 } : null);
   const ps = await h.table(2, 1);
   const d = ps.find((p) => p.seat === ps[0].state.current);
   d.s.emit("finishGame", { code: d.code, type: "kent" });

@@ -5,6 +5,7 @@ const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
 const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
 const { cleanInput, EventLimiter } = require("./input");
 
@@ -143,6 +144,7 @@ const TABLES=[
 
 function newRoom(tableId){
   return {
+    uid:newRoomUid(),
     tableId,
     players:[],
     pending:[],
@@ -335,9 +337,9 @@ function dealRound(code){
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
 // leaverVal: what a player who left mid-round pays (default: the same val).
 function settleRound(r, winnerSeat, val, leaverVal=val){
-  // Pika 09: a round must be paid once; a second payment is reported (not stopped)
-  if(r.settledRound===r.roundNum) report("CRITICAL","chips.double","round paid twice",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat});
-  r.settledRound=r.roundNum;
+  // Korrigjimi 01: a round is paid, counted and recorded once. A second call
+  // is reported and stops here (returns null: the caller sends no result).
+  if(!beginSettlement(r,()=>report("CRITICAL","chips.double","round settled twice — second one stopped",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat}))) return null;
   const payments={};
   let gain=r.surrenderPot;
   // B6: players who left in the middle of this round lose like everyone else
@@ -363,12 +365,12 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
     loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
-    if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve(0));
-    else taken.push(chargeAccount(x, val));
+    if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve({status:"skipped",debited:0}));
+    else taken.push(chargeAccount(x, val, opId(r,r.roundNum,"l",x.seat)));
   });
   leavers.forEach(x=>{
     loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
-    taken.push(chargeAccount(x, leaverVal));
+    taken.push(chargeAccount(x, leaverVal, opId(r,r.roundNum,"x",x.seat)));
   });
   // A36: a player who surrendered and then left the room already paid the fee;
   // it still goes to the winner (it is part of surrenderPot above)
@@ -381,20 +383,34 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
-  Promise.all(taken).then(async amounts=>{
-    const due=amounts.reduce((a,b)=>a+b,0);
-    // Pika 06: what the winner's account really got. If the database refused
-    // it (even after trying again), the screens are not told it was paid and
-    // it is logged (UNPAID) so it can be fixed by hand.
-    const paid=await payAccount(winner, due);
-    const won=paid?due:0;
-    if(!paid) report("CRITICAL","chips.unpaid","UNPAID: winner did not get the chips (fix by hand)",{user:userRef(winner.userId),due,room:roomRef(code),round:roundNum});
-    // B7: stats are saved here, never by the browser
-    const stat=(userId,isWin,amount)=>recordOnlineRound(userId,isWin,amount).then(ok=>{
-      if(!ok) report("ERROR","stats.save","round stats not saved",{user:userRef(userId),round:roundNum,room:roomRef(code)});
+  Promise.all(taken).then(async results=>{
+    // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
+    // (surely not taken) or is unknown (may be taken) is reported for a check;
+    // the winner gets only what was surely taken.
+    results.forEach((x,i)=>{
+      const who=loserSeats[i];
+      if(x.status==="unknown") report("CRITICAL","chips.unknown","UNKNOWN: loser's charge may or may not be saved — check the database before any fix",{user:userRef(who.userId),requested:x.requested,op:x.op,room:roomRef(code),round:roundNum,kind:"debit"});
+      else if(x.status==="failed") report("ERROR","chips.not_charged","loser was not charged (database refused) — nothing moved",{user:userRef(who.userId),requested:x.requested,op:x.op,room:roomRef(code),round:roundNum});
     });
-    if(winner?.userId) stat(winner.userId, true, won);
-    loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i]); });
+    const amounts=results.map(x=>x.status==="ok"?x.debited:0);
+    const due=amounts.reduce((a,b)=>a+b,0);
+    const winOp=opId(r,roundNum,"w",winnerSeat);
+    // Pika 06: what the winner's account really got. Korrigjimi 01: "failed"
+    // (surely not paid → UNPAID, safe to fix once by hand) is kept apart from
+    // "unknown" (may already be paid → UNKNOWN, check the op first).
+    const pay=await payAccount(winner, due, winOp);
+    const won=pay==="ok"||pay==="skipped"?due:0;
+    if(pay==="failed") report("CRITICAL","chips.unpaid","UNPAID: winner surely did not get the chips (fix by hand once)",{user:userRef(winner.userId),due,op:winOp,room:roomRef(code),round:roundNum,result:"failed"});
+    if(pay==="unknown") report("CRITICAL","chips.unknown","UNKNOWN: winner's payment may or may not be saved — check the database before any fix",{user:userRef(winner.userId),due,op:winOp,room:roomRef(code),round:roundNum,kind:"credit"});
+    // B7: stats are saved here, never by the browser
+    const stat=(userId,isWin,amount,seat)=>{
+      const op=opId(r,roundNum,"t",seat);
+      return recordOnlineRound(userId,isWin,amount,undefined,op).then(st=>{
+        if(st!=="ok") report("ERROR","stats.save","round stats not confirmed",{user:userRef(userId),round:roundNum,room:roomRef(code),result:st,op});
+      });
+    };
+    if(winner?.userId) stat(winner.userId, true, won, winnerSeat);
+    loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i], x.seat); });
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -402,7 +418,10 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     loserSeats.forEach((x,i)=>{ if(x.account) real[x.seat]=-amounts[i]; });
     // Only guests at the table → no account money moved; the table amounts stay
     if(!winner?.userId&&!loserSeats.some(x=>x.account)) return;
-    io.to(code).emit("paymentsSettled",{roundNum,payments:real});
+    // Korrigjimi 01: kept so a player who comes back after the round (and
+    // missed this event) gets the confirmed amounts too
+    r.lastSettled={roundNum,payments:real};
+    io.to(code).emit("paymentsSettled",r.lastSettled);
   }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)}));
   r.roundEnded=true;
   r.phase="ended";
@@ -410,27 +429,35 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
 }
 
 // Takes up to `amount` from a player's account and sends them the new balance.
-// Resolves to what was really taken (0 for guests).
-function chargeAccount(p, amount){
-  if(!p||!p.userId||!(amount>0)) return Promise.resolve(0);
-  return debitChips(p.userId, amount).then(({debited,balance})=>{
+// Resolves to {status, debited, requested, op}: debited is what was surely
+// taken (0 for guests, on failure and when unknown).
+function chargeAccount(p, amount, op){
+  if(!p||!p.userId||!(amount>0)) return Promise.resolve({status:"skipped",debited:0,requested:amount,op});
+  return debitChips(p.userId, amount, undefined, op).then(({status,debited,balance})=>{
     if(balance!==null&&balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
-    if(balance!==null) io.to(p.id).emit("balanceUpdate",{balance});
-    return debited;
+    if(balance!==null) sendBalance(p, balance);
+    return {status,debited,requested:amount,op};
   });
 }
 
 // Saves a player's chips change to their account (guests: nothing saved)
-// and sends them the new balance. Resolves to false only if an account's
-// change could not be saved.
-function payAccount(p, delta){
-  if(!p||!p.userId||!delta) return Promise.resolve(true);
-  return applyChips(p.userId, delta).then(balance=>{
-    if(balance===null) return false;
+// and sends them the new balance. Resolves to "ok" | "skipped" (guest or
+// nothing to pay) | "failed" (surely not saved) | "unknown" (may be saved).
+function payAccount(p, delta, op){
+  if(!p||!p.userId||!delta) return Promise.resolve("skipped");
+  return applyChips(p.userId, delta, undefined, op).then(({status,balance})=>{
+    if(status!=="ok") return status;
     if(balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
-    io.to(p.id).emit("balanceUpdate",{balance});
-    return true;
+    sendBalance(p, balance);
+    return "ok";
   });
+}
+
+// Korrigjimi 01: the last confirmed balance is kept on the player, so it can
+// be sent again when they come back (they may have missed it while offline)
+function sendBalance(p, balance){
+  p.balance=balance;
+  io.to(p.id).emit("balanceUpdate",{balance});
 }
 
 // What a player who leaves mid-round pays when nobody closes with Kent or
@@ -446,6 +473,7 @@ function endRoundBySurrender(code, winnerSeat){
   const r=rooms[code];
   const w=r.players.find(x=>x.seat===winnerSeat);
   const payments=settleRound(r, winnerSeat, 0, leaverFee(r));
+  if(!payments) return; // Korrigjimi 01: this round was already settled
   r.current=winnerSeat;
   broadcast(code);
   // Pika 03: kept so a player who was offline at the round end gets it on return
@@ -744,7 +772,7 @@ io.on("connection",(socket)=>{
     r.surrenderFees[p.seat]=table.surrender;
     r.surrenderPot+=table.surrender;
     r.scores[p.seat]+=table.surrender;
-    r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender);
+    r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender, opId(r,r.roundNum,"s",p.seat));
     r.surrenderUsers[p.seat]=p.userId||null;
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
@@ -778,6 +806,7 @@ io.on("connection",(socket)=>{
     const shown=Array.isArray(localHand)&&localHand.length>0?hand.slice(0,localHand.length):p.hand;
     // Round is over → votes for next round are now allowed (settleRound sets roundEnded)
     const payments=settleRound(r, p.seat, val);
+    if(!payments) return; // Korrigjimi 01: this round was already settled
     r.lastResult={
       type:kind,winner:p.seat,val,
       winnerName:p.name,
@@ -816,6 +845,8 @@ io.on("connection",(socket)=>{
     if(r.current===p.seat) scheduleAutoMove(r);
     const pending=r.pending.includes(p);
     reply({code,seat:p.seat,pending});
+    // Korrigjimi 01: the last confirmed balance again (may have been missed offline)
+    if(wasOffline&&Number.isInteger(p.balance)) socket.emit("balanceUpdate",{balance:p.balance});
     io.to(code).emit("roomUpdate",roomInfo(code));
     // Only during a running round: after the round, the next deal sends the new state
     if(r.started&&!pending&&!r.roundEnded){
@@ -826,6 +857,8 @@ io.on("connection",(socket)=>{
     // it only if it missed it), so nobody waits on a table that no longer plays
     if(r.started&&!pending&&r.roundEnded&&r.lastResult&&r.lastResult.roundNum===r.roundNum){
       socket.emit("roundResult",r.lastResult);
+      // Korrigjimi 01: the confirmed amounts too, if they missed paymentsSettled
+      if(r.lastSettled&&r.lastSettled.roundNum===r.roundNum) socket.emit("paymentsSettled",r.lastSettled);
       if(r.readyVotes) socket.emit("readyUpdate",{ready:r.readyVotes.size,total:r.players.length});
     }
     // Someone left for good while nobody was online: the round goes on now

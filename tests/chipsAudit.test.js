@@ -173,32 +173,41 @@ test("8. Next round starts while the previous payments are still running (slow d
   assert.equal(calls("record_online_round", ps).length, 4);
 });
 
-test("9. Database error once when paying the winner: tried again, the winner gets the chips", async () => {
-  let failed = 0;
-  h.hook = (fn) => (fn === "apply_online_chips" && failed++ === 0 ? { status: 503 } : null);
+// Korrigjimi 01: with the old database functions a 5xx answer is "unknown"
+// (it may come after the database saved it): never sent again, never shown as paid
+test("9. Winner's payment saved but answered 503: not sent again (paid once), reported UNKNOWN (not UNPAID), screen shows 0", async () => {
+  h.hook = (fn) => (fn === "apply_online_chips" ? { after: 503 } : null);
   const ps = await h.table(2, 1);
   const before = h.total();
   const d = await dealerWins(ps, "kent");
-  await until(() => calls("apply_online_chips", ps).length === 1, 5000);
-  assert.equal(h.balanceOf(d), 10100);
-  assert.equal(h.total(), before, "no chips lost");
-  await until(() => ps[0].saw("paymentsSettled").length === 1);
-  assert.equal(ps[0].saw("paymentsSettled")[0].data.payments[d.seat], 100);
+  await until(() => ps[0].saw("paymentsSettled").length === 1, 5000);
+  await wait(200);
+  assert.equal(h.rpc.filter((x) => x.fn === "apply_online_chips" && ps.some((p) => uid(p) === x.body.p_user)).length, 1, "sent once");
+  assert.equal(h.balanceOf(d), 10100, "the database saved it once");
+  assert.equal(h.total(), before);
+  assert.equal(ps[0].saw("paymentsSettled")[0].data.payments[d.seat], 0, "not confirmed → not shown as paid");
+  const mine = h.reports().filter((r) => r.room === h.roomRef(d.code));
+  assert.ok(mine.some((r) => r.cat === "chips.unknown" && r.kind === "credit" && r.due === 100 && r.op), "UNKNOWN with the op id");
+  assert.ok(!mine.some((r) => r.cat === "chips.unpaid"), "not UNPAID: a manual fix would pay twice");
 });
 
-test("10. Database error once when charging a loser: tried again, the loser pays and the winner gets it", async () => {
-  let failed = 0;
-  h.hook = (fn) => (fn === "debit_online_chips" && failed++ === 0 ? { status: 500 } : null);
+test("10. Loser's charge answered 500: not sent again; nothing confirmed → the winner is not paid it; UNKNOWN reported", async () => {
+  h.hook = (fn) => (fn === "debit_online_chips" ? { status: 500 } : null);
   const ps = await h.table(2, 2);
   const before = h.total();
   const d = await dealerWins(ps, "macung");
-  await until(() => calls("apply_online_chips", ps).length === 1, 5000);
-  assert.equal(h.balanceOf(d), 10400);
+  const L = ps.find((p) => p !== d);
+  await until(() => h.reports().some((r) => r.cat === "chips.unknown" && r.room === h.roomRef(d.code)), 5000);
+  await wait(200);
+  assert.equal(h.rpc.filter((x) => x.fn === "debit_online_chips" && x.body.p_user === uid(L)).length, 1, "sent once");
+  assert.equal(calls("apply_online_chips", ps).length, 0, "no chips from nothing");
   assert.equal(h.total(), before);
+  const rep = h.reports().find((r) => r.cat === "chips.unknown" && r.room === h.roomRef(d.code));
+  assert.equal(rep.kind, "debit"); assert.equal(rep.requested, 400);
 });
 
-test("11. Database keeps failing: no success is reported — the screens get what really moved, and it is logged", async () => {
-  h.hook = (fn) => (fn === "apply_online_chips" ? { status: 503 } : null);
+test("11. Clear refusal (400): UNPAID (surely not paid, safe to fix once); screens get what really moved; stats count only saved", async () => {
+  h.hook = (fn) => (fn === "apply_online_chips" ? { status: 400 } : null);
   const ps = await h.table(2, 3);
   const d = await dealerWins(ps, "kent");
   await until(() => ps[0].saw("paymentsSettled").length === 1, 8000);
@@ -207,12 +216,11 @@ test("11. Database keeps failing: no success is reported — the screens get wha
   assert.equal(h.balanceOf(d), 10000);
   // Pika 09: logged for a manual fix — the account as a ref (sha256), never the id itself
   const ref = "u" + require("crypto").createHash("sha256").update(uid(d)).digest("hex").slice(0, 12);
-  assert.ok(h.logs.some((l) => l.includes("UNPAID") && l.includes(ref) && l.includes("500")), "logged for a manual fix");
+  assert.ok(h.logs.some((l) => l.includes("UNPAID") && l.includes(ref) && l.includes("500") && l.includes('"result":"failed"')), "logged for a manual fix");
   assert.ok(!h.logs.some((l) => l.includes("UNPAID") && l.includes(uid(d))), "the account id itself is not in the log");
-  const rec = calls("record_online_round", [d]);
+  assert.ok(!h.reports().some((r) => r.cat === "chips.unknown" && r.room === h.roomRef(d.code)));
   await until(() => calls("record_online_round", [d]).length === 1);
   assert.equal(calls("record_online_round", [d])[0].body.p_amount, 0, "stats count only what was saved");
-  void rec;
 });
 
 test("12. Guests and accounts at one table: guests are never saved; a guest winner gets the chips on screen only (existing rule)", async () => {

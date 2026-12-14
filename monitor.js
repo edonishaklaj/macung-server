@@ -29,6 +29,7 @@ const CTX_KEYS = new Set([
   "status", "rpc", "attempts", "expected", "got", "amount", "due", "balance", "where",
   "src", "v", "mode", "device", "browser", "os", "session", "page", "stack", "name",
   "missing", "duplicates", "seats", "current", "ms", "line", "reason", "kind",
+  "op", "result", "requested",
 ]);
 
 function scrub(value, max = 300) {

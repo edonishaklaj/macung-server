@@ -36,6 +36,7 @@ function harness(env, { nodeArgs = [] } = {}) {
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      send.res = res;
       send.fail = (status) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end('{"message":"test error"}'); };
       if (req.url === "/auth/v1/user") return send({ id: uid(req.headers.authorization.slice(7)) });
       const b = body ? JSON.parse(body) : {};
@@ -44,20 +45,33 @@ function harness(env, { nodeArgs = [] } = {}) {
       setTimeout(() => answer(fn, b, how, send), how.delay || 0);
     });
   });
-  // Like the SQL functions: never below 0, a failed call changes nothing
+  // Like the SQL functions: never below 0, a failed call changes nothing.
+  // Korrigjimi 01: how.after = the change IS saved, then that error status is
+  // answered; how.drop = saved, then the connection is cut (answer lost).
+  // *_once functions (CHIPS_IDEMPOTENT=1) save each p_op once, like the
+  // migration 20261214120000_chips_idempotency.sql; h.ops = stored answers.
+  h.ops = {};
   function answer(fn, b, how, send) {
-    if (how.status) { h.rpc.push({ fn, body: b, failed: how.status }); return send.fail(how.status); }
-    h.rpc.push({ fn, body: b });
-    if (fn === "debit_online_chips") {
-      const d = Math.min(h.balances[b.p_user] || 0, b.p_amount);
-      h.balances[b.p_user] -= d;
-      return send({ debited: d, balance: h.balances[b.p_user] });
+    const once = fn.endsWith("_once");
+    const base = once ? fn.slice(0, -5) : fn;
+    if (how.status) { h.rpc.push({ fn: base, body: b, failed: how.status }); return send.fail(how.status); }
+    let out;
+    if (once && h.ops[b.p_op]) { out = { ...h.ops[b.p_op], replayed: true }; h.rpc.push({ fn: base, body: b, replayed: true }); }
+    else {
+      h.rpc.push({ fn: base, body: b, ...(how.after || how.drop ? { lost: true } : {}) });
+      if (base === "debit_online_chips") {
+        const d = Math.max(0, Math.min(h.balances[b.p_user] || 0, b.p_amount));
+        h.balances[b.p_user] -= d;
+        out = { debited: d, balance: h.balances[b.p_user] };
+      } else if (base === "apply_online_chips") {
+        h.balances[b.p_user] = Math.max(0, (h.balances[b.p_user] || 0) + b.p_delta);
+        out = once ? { balance: h.balances[b.p_user] } : h.balances[b.p_user];
+      } else out = once ? { recorded: true } : true;
+      if (once) h.ops[b.p_op] = typeof out === "object" ? out : { value: out };
     }
-    if (fn === "apply_online_chips") {
-      h.balances[b.p_user] = Math.max(0, (h.balances[b.p_user] || 0) + b.p_delta);
-      return send(h.balances[b.p_user]);
-    }
-    return send(true);
+    if (how.after) return send.fail(how.after);
+    if (how.drop) return send.res.destroy();
+    return send(once && typeof out === "object" ? { ...out, replayed: !!out.replayed } : out);
   }
 
   h.start = async () => {
