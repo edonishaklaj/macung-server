@@ -1,0 +1,50 @@
+name: CI
+
+# Testet e serverit: në çdo Pull Request (hapje + çdo push i ri),
+# në push te main dhe me dorë (Actions → CI → Run workflow).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Vetëm lexim i kodit: asnjë leje shkrimi, asnjë sekret.
+permissions:
+  contents: read
+
+# Një push i ri në të njëjtin PR anulon ekzekutimin e vjetër (kursen minuta).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Server tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # bash -eo pipefail: `npm test | tee` dështon kur dështon testi.
+        shell: bash
+    timeout-minutes: 20
+    env:
+      # Testet përdorin vetëm Supabase të rremë (tests/helpers/harness.js):
+      # asnjë llogari reale, asnjë bilanc real, asnjë push/email real.
+      SUPABASE_URL: ""
+      SUPABASE_SERVICE_ROLE_KEY: ""
+      ONESIGNAL_APP_ID: ""
+      ONESIGNAL_REST_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+      - name: npm test (node --test tests/*.test.js)
+        run: npm test 2>&1 | tee test-output.txt
+      - name: Përmbledhja e testeve
+        if: always()
+        run: node .github/scripts/test-summary.mjs test-output.txt "Server – node --test tests/*.test.js"
