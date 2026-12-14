@@ -404,7 +404,8 @@ function endRoundBySurrender(code, winnerSeat){
   const payments=settleRound(r, winnerSeat, 0, leaverFee(r));
   r.current=winnerSeat;
   broadcast(code);
-  io.to(code).emit("gameFinished",{
+  // Pika 03: kept so a player who was offline at the round end gets it on return
+  r.lastResult={
     type:"surrender",winner:winnerSeat,val:0,
     winnerName:w?w.name:"",
     winnerHand:[],
@@ -413,7 +414,9 @@ function endRoundBySurrender(code, winnerSeat){
     payments,
     surrendered:[...r.surrendered],
     ...nextDealerInfo(r),
-  });
+    roundNum:r.roundNum,
+  };
+  io.to(code).emit("gameFinished",r.lastResult);
 }
 
 // B2: one bad message must never stop the server for everyone. Every event
@@ -439,6 +442,61 @@ function safeHandler(event, fn, limiter, onFlood){
       console.error(`Gabim te "${event}":`,e);
     }
   };
+}
+
+// Pika 03: a room is deleted only when nobody in it is online and every kept
+// seat's own reconnect time (RECONNECT_GRACE_MS from when that player dropped)
+// is over. Several players may be away at once; each keeps their own time.
+const anyOnline=r=>[...r.players,...r.pending].some(p=>!p.disconnected);
+function deleteRoom(r){
+  if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
+  if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
+  if(r.abandonTimer){ clearTimeout(r.abandonTimer); r.abandonTimer=null; }
+  [...r.players,...r.pending].forEach(p=>{ if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; } });
+  if(rooms[r.code]===r) delete rooms[r.code];
+  console.log(`Room deleted: ${r.code}`);
+}
+function checkAbandoned(r){
+  if(r.abandonTimer){ clearTimeout(r.abandonTimer); r.abandonTimer=null; }
+  if(rooms[r.code]!==r||anyOnline(r)) return;
+  const all=[...r.players,...r.pending];
+  if(all.length===0){ deleteRoom(r); return; }
+  const until=Math.max(...all.map(p=>(p.offlineAt||0)+RECONNECT_GRACE_MS));
+  r.abandonTimer=setTimeout(()=>{
+    r.abandonTimer=null;
+    if(rooms[r.code]!==r||anyOnline(r)) return;
+    const left=Math.max(...[...r.players,...r.pending].map(p=>(p.offlineAt||0)+RECONNECT_GRACE_MS))-Date.now();
+    if(left>0) checkAbandoned(r); else deleteRoom(r);
+  },Math.max(0,until-Date.now()));
+}
+
+// What happens to the round after a player left for good: the same rules as
+// before (A35, B6, A36, last player in the round, turn passed on). Pika 03: run
+// when someone is online to play on; if nobody is, it waits until the first
+// player comes back (rejoinRoom), so no winner is named while everyone is away.
+function afterLeave(r,leaverName){
+  if(!r.started) return;
+  if(!anyOnline(r)){ r.afterLeaveName=leaverName; return; }
+  r.afterLeaveName=null;
+  if(r.players.length===1&&r.pending.length>0){
+    if(!r.roundEnded) endRoundBySurrender(r.code, r.players[0].seat);
+  } else if(r.players.length<2){
+    // Only 1 player remains → game can't continue. B6: if the round was
+    // still running, the one who stays wins it and the leavers pay.
+    // A36: also when only surrender fees are on the table, so they aren't lost
+    if(!r.roundEnded&&r.players.length===1&&((r.leavers||[]).length>0||r.surrenderPot>0)){
+      settleRound(r, r.players[0].seat, 0, leaverFee(r));
+    }
+    io.to(r.code).emit("gameEnded",{message:`❌ ${leaverName} doli — loja mbaroi`});
+  } else if(!r.roundEnded&&activeSeats(r).size===1){
+    // Everyone still in the round left or surrendered → last player wins it
+    endRoundBySurrender(r.code,[...activeSeats(r)][0]);
+  } else if(!r.roundEnded&&!r.players.some(p=>p.seat===r.current)){
+    // It was the leaver's turn → pass turn to next active player so game doesn't hang
+    r.current=nextSeat(r.current,activeSeats(r));
+    r.phase="draw"; r.hasDrawn=false;
+    broadcast(r.code);
+  }
 }
 
 io.on("connection",(socket)=>{
@@ -658,7 +716,7 @@ io.on("connection",(socket)=>{
     const shown=Array.isArray(localHand)&&localHand.length>0?hand.slice(0,localHand.length):p.hand;
     // Round is over → votes for next round are now allowed (settleRound sets roundEnded)
     const payments=settleRound(r, p.seat, val);
-    io.to(code).emit("gameFinished",{
+    r.lastResult={
       type:kind,winner:p.seat,val,
       winnerName:p.name,
       winnerHand: shown,
@@ -667,7 +725,9 @@ io.on("connection",(socket)=>{
       payments,
       surrendered:[...r.surrendered],
       ...nextDealerInfo(r),
-    });
+      roundNum:r.roundNum,
+    };
+    io.to(code).emit("gameFinished",r.lastResult);
   });
 
   // A player's connection came back (phone was locked / app in background):
@@ -680,7 +740,9 @@ io.on("connection",(socket)=>{
     const wasOffline=p.disconnected;
     p.id=socket.id;
     p.disconnected=false;
+    p.offlineAt=null;
     if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
+    if(r.abandonTimer){ clearTimeout(r.abandonTimer); r.abandonTimer=null; }
     socket.join(code);
     if(wasOffline) socket.to(code).emit("playerBack",{name:p.name});
     // Only the rejoining player's own turn gets a new timer; the others' turns
@@ -694,6 +756,14 @@ io.on("connection",(socket)=>{
       socket.emit("gameUpdate",gameState(r));
       socket.emit("yourHand",{hand:p.hand});
     }
+    // Pika 03: back after the round ended → the result again (the client shows
+    // it only if it missed it), so nobody waits on a table that no longer plays
+    if(r.started&&!pending&&r.roundEnded&&r.lastResult&&r.lastResult.roundNum===r.roundNum){
+      socket.emit("roundResult",r.lastResult);
+      if(r.readyVotes) socket.emit("readyUpdate",{ready:r.readyVotes.size,total:r.players.length});
+    }
+    // Someone left for good while nobody was online: the round goes on now
+    if(r.afterLeaveName) afterLeave(r,r.afterLeaveName);
   });
 
   on("newRound",({code})=>{
@@ -746,6 +816,7 @@ io.on("connection",(socket)=>{
       r.players=r.players.filter(p=>!p.disconnected);
       r.pending=r.pending.filter(p=>!p.disconnected);
       gone.forEach(p=>io.to(code).emit("playerLeft",{name:p.name}));
+      if(r.players.length+r.pending.length===0){ deleteRoom(r); return; }
       if(r.players.length+r.pending.length<2){
         io.to(code).emit("gameEnded",{message:`❌ ${gone[0].name} doli — loja mbaroi`});
         return;
@@ -791,21 +862,25 @@ io.on("connection",(socket)=>{
     // Out of this round (surrendered) or the round is over: they have no turn
     // until the next deal, so the seat is kept for them to reconnect. Only a
     // player still missing when the next round starts leaves the game.
-    const othersOnline=r.players.some(p=>p!==leaver&&!p.disconnected)||r.pending.some(p=>p!==pendingLeaver&&!p.disconnected);
-    if(!onPurpose&&leaver&&r.started&&othersOnline&&(r.roundEnded||r.surrendered.has(leaver.seat))){
+    // Pika 03: the seat is kept even when everyone else is offline too
+    // (checkAbandoned deletes the room once every kept seat's time is over)
+    if(!onPurpose&&leaver&&r.started&&(r.roundEnded||r.surrendered.has(leaver.seat))){
       leaver.disconnected=true;
+      leaver.offlineAt=Date.now();
       // Pika 02: the others are told here too (no countdown: the seat is kept until the next deal)
       io.to(r.code).emit("playerOffline",{name:leaverName});
       if(r.roundEnded&&r.readyVotes&&r.readyVotes.size>0&&allReady(r)) startNextRound(r.code);
       console.log("Disconnected (seat kept):",id);
+      checkAbandoned(r);
       return;
     }
     // A4: dropped in the middle of a round → keep the seat for a short while so
     // the player can come back (the client rejoins by itself). Their turns are
     // played by scheduleAutoMove meanwhile; if they are still away after the
     // grace time they leave the game the normal way.
-    if(!onPurpose&&leaver&&r.started&&othersOnline&&!r.roundEnded){
+    if(!onPurpose&&leaver&&r.started&&!r.roundEnded){
       leaver.disconnected=true;
+      leaver.offlineAt=Date.now();
       io.to(r.code).emit("playerOffline",{name:leaverName,seconds:Math.round(RECONNECT_GRACE_MS/1000)});
       if(leaver.graceTimer) clearTimeout(leaver.graceTimer);
       leaver.graceTimer=setTimeout(()=>{
@@ -815,17 +890,22 @@ io.on("connection",(socket)=>{
         if(r.roundEnded) return;
         removePlayer(r,true,leaver.id);
       },RECONNECT_GRACE_MS);
-      scheduleAutoMove(r);
+      // Pika 03: only the dropped player's own turn gets the offline timer;
+      // another player's turn keeps the time it already had
+      if(r.current===leaver.seat) scheduleAutoMove(r);
       console.log("Disconnected mid-round (seat kept):",id);
+      checkAbandoned(r);
       return;
     }
     // Pika 02: a player waiting for the next round (pending) who loses the
     // connection keeps the place until that deal; startNextRound drops them if
     // they are still away then
-    if(!onPurpose&&pendingLeaver&&r.started&&othersOnline){
+    if(!onPurpose&&pendingLeaver&&r.started){
       pendingLeaver.disconnected=true;
+      pendingLeaver.offlineAt=Date.now();
       io.to(r.code).emit("playerOffline",{name:leaverName});
       console.log("Disconnected while waiting (place kept):",id);
+      checkAbandoned(r);
       return;
     }
     if(leaver&&leaver.graceTimer){ clearTimeout(leaver.graceTimer); leaver.graceTimer=null; }
@@ -836,15 +916,12 @@ io.on("connection",(socket)=>{
       r.leavers.push(leaver);
     }
     r.players=r.players.filter(p=>p.id!==id);
-    // Nobody connected is left → drop the seats kept for others too
-    if(!r.players.some(p=>!p.disconnected)) r.players=[];
     r.pending=r.pending.filter(p=>p.id!==id);
-    // Nobody connected at all → the places kept for waiting players go too
-    if(r.players.length===0&&!r.pending.some(p=>!p.disconnected)) r.pending=[];
+    // Pika 03: seats kept for players who are offline stay until their own
+    // time is over (checkAbandoned below), even when nobody online is left
+    if(!r.started&&!anyOnline(r)){ r.players=[]; r.pending=[]; }
     if(r.players.length===0&&r.pending.length===0){
-      if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
-      if(r.autoMoveTimer){ clearTimeout(r.autoMoveTimer); r.autoMoveTimer=null; }
-      delete rooms[r.code];
+      deleteRoom(r);
     } else {
       // The creator left before the start → the next player in turn order (0→3→2→1) can start the game
       if(!r.started&&leaverSeat===r.host){
@@ -855,28 +932,9 @@ io.on("connection",(socket)=>{
       }
       io.to(r.code).emit("playerLeft",{name:leaverName});
       io.to(r.code).emit("roomUpdate",roomInfo(r.code));
-      // A35: one player left in the round but someone is waiting (pending) → no
-      // "game over": this round ends with the remaining player as winner and the
-      // waiting player joins at the next deal
-      if(r.started&&r.players.length===1&&r.pending.length>0){
-        if(!r.roundEnded) endRoundBySurrender(r.code, r.players[0].seat);
-      } else if(r.started&&r.players.length<2){
-        // Only 1 player remains → game can't continue. B6: if the round was
-        // still running, the one who stays wins it and the leavers pay.
-        // A36: also when only surrender fees are on the table, so they aren't lost
-        if(!r.roundEnded&&r.players.length===1&&((r.leavers||[]).length>0||r.surrenderPot>0)){
-          settleRound(r, r.players[0].seat, 0, leaverFee(r));
-        }
-        io.to(r.code).emit("gameEnded",{message:`❌ ${leaverName} doli — loja mbaroi`});
-      } else if(r.started&&!r.roundEnded&&activeSeats(r).size===1){
-        // Everyone still in the round left or surrendered → last player wins it
-        endRoundBySurrender(r.code,[...activeSeats(r)][0]);
-      } else if(r.started&&!r.roundEnded&&leaverSeat!==null&&r.current===leaverSeat){
-        // It was the leaver's turn → pass turn to next active player so game doesn't hang
-        r.current=nextSeat(r.current,activeSeats(r));
-        r.phase="draw"; r.hasDrawn=false;
-        broadcast(r.code);
-      }
+      // A35 / B6 / A36 / last player / leaver's turn (see afterLeave)
+      afterLeave(r,leaverName);
+      checkAbandoned(r);
       // If a vote was in progress and remaining players have all voted, start now
       if(r.readyVotes&&r.readyVotes.size>0){
         const activeSeats=new Set(r.players.map(p=>p.seat));

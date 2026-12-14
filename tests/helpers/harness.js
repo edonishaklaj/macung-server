@@ -1,0 +1,143 @@
+// Shared by the multi-disconnect tests: the real server (child process) with
+// short timers and a fake Supabase, and socket.io players that can lose the
+// connection. (tests/reconnect.test.js from Pika 02 keeps its own copy.)
+const http = require("http");
+const path = require("path");
+const { spawn } = require("child_process");
+const { io: ioc } = require("socket.io-client");
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 4000) {
+  const t0 = Date.now();
+  while (!fn()) { if (Date.now() - t0 > ms) throw new Error("timeout: " + fn); await wait(10); }
+}
+
+function harness(env) {
+  const h = { balances: {}, ids: {}, logs: [], sockets: [] };
+  const uid = (token) => {
+    if (!h.ids[token]) {
+      const n = String(Object.keys(h.ids).length + 1).padStart(12, "0");
+      h.ids[token] = `00000000-0000-4000-8000-${n}`;
+      h.balances[h.ids[token]] = 10000;
+    }
+    return h.ids[token];
+  };
+  h.total = () => Object.values(h.balances).reduce((a, b) => a + b, 0);
+  h.balanceOf = (p) => h.balances[h.ids["t-" + p.name]];
+  const supa = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      if (req.url === "/auth/v1/user") return send({ id: uid(req.headers.authorization.slice(7)) });
+      const b = body ? JSON.parse(body) : {};
+      if (req.url.endsWith("/debit_online_chips")) {
+        const d = Math.min(h.balances[b.p_user] || 0, b.p_amount);
+        h.balances[b.p_user] -= d;
+        return send({ debited: d, balance: h.balances[b.p_user] });
+      }
+      if (req.url.endsWith("/apply_online_chips")) {
+        h.balances[b.p_user] = (h.balances[b.p_user] || 0) + b.p_delta;
+        return send(h.balances[b.p_user]);
+      }
+      return send(true);
+    });
+  });
+
+  h.start = async () => {
+    await new Promise((r) => supa.listen(0, r));
+    const port = 4100 + Math.floor(Math.random() * 800);
+    h.URL = `http://127.0.0.1:${port}`;
+    h.server = spawn(process.execPath, [path.join(__dirname, "..", "..", "server.js")], {
+      env: { ...process.env, PORT: String(port), SUPABASE_URL: `http://127.0.0.1:${supa.address().port}`,
+        SUPABASE_SERVICE_ROLE_KEY: "test", TURN_TIMEOUT_MS: "60000", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    h.server.stdout.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
+    await until(() => h.logs.some((l) => l.includes("port")));
+  };
+  h.stop = () => { h.sockets.forEach((s) => s.close()); h.server.kill(); supa.close(); };
+  h.roomDeleted = (code) => h.logs.some((l) => l === `Room deleted: ${code}`);
+
+  h.player = (name) => {
+    const p = { name, events: [], hand: [], state: null };
+    p.connect = () => {
+      const s = ioc(h.URL, { transports: ["websocket"], reconnectionDelay: 50, reconnectionDelayMax: 100, forceNew: true });
+      p.s = s; h.sockets.push(s);
+      s.onAny((ev, data) => p.events.push({ ev, data }));
+      s.on("gameUpdate", (d) => (p.state = d));
+      s.on("yourHand", ({ hand }) => (p.hand = hand));
+      s.on("roomUpdate", (d) => (p.room = d));
+      s.io.on("reconnect", () => { if (p.code) p.rejoin(); });
+      return s;
+    };
+    p.emit = (ev, data) => new Promise((r) => p.s.emit(ev, data, r));
+    p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token }).then((res) => (p.rejoinRes = res));
+    p.drop = () => p.s.disconnect();
+    p.back = async () => {
+      p.s.connect();
+      await new Promise((r) => p.s.once("connect", r));
+      return p.rejoin();
+    };
+    p.saw = (ev) => p.events.filter((e) => e.ev === ev);
+    p.connect();
+    return p;
+  };
+
+  h.table = async (n = 3, tableId = 1) => {
+    const ps = [];
+    for (let i = 0; i < n; i++) ps.push(h.player(`P${i}${Math.random().toString(36).slice(2, 6)}`));
+    const r0 = await ps[0].emit("createRoom", { playerName: ps[0].name, tableId, accessToken: "t-" + ps[0].name });
+    Object.assign(ps[0], { code: r0.code, token: r0.token, seat: r0.seat });
+    for (const p of ps.slice(1)) {
+      const r = await p.emit("joinRoom", { playerName: p.name, code: r0.code, accessToken: "t-" + p.name });
+      Object.assign(p, { code: r.code, token: r.token, seat: r.seat });
+    }
+    ps[0].s.emit("startGame", { code: r0.code });
+    await until(() => ps.every((p) => p.state && p.hand.length >= 14));
+    return ps;
+  };
+  h.join = async (code) => {
+    const q = h.player("Q" + Math.random().toString(36).slice(2, 6));
+    const r = await q.emit("joinRoom", { playerName: q.name, code, accessToken: "t-" + q.name });
+    Object.assign(q, { code: r.code, token: r.token, seat: r.seat, pending: r.pending });
+    return q;
+  };
+  return h;
+}
+
+const bySeat = (ps, seat) => ps.find((p) => p.seat === seat);
+// whose turn it is, read from an online player's latest state
+const cur = (ps, viewer = ps.find((p) => p.s.connected) || ps[0]) => bySeat(ps, viewer.state.current);
+
+// One normal move by the current player (must be online)
+async function move(ps) {
+  const p = cur(ps);
+  const round = p.state.roundNum, n = p.events.length;
+  if (p.state.phase === "draw") { p.s.emit("drawDeck", { code: p.code }); await until(() => p.state.phase === "discard"); }
+  const c = p.hand.find((x) => !x.isJoker);
+  p.s.emit("discardCard", { code: p.code, cardId: c.id });
+  await until(() => p.events.length > n && p.state.roundNum === round && p.state.phase === "draw" && p.state.current !== p.seat);
+}
+
+// End the round: the current player surrenders until one player is left
+// (only works while nobody has drawn yet in this round besides the dealer)
+async function surrenderAll(ps, keep) {
+  for (;;) {
+    const p = cur(ps, keep);
+    if (p === keep || p.saw("gameFinished").length) break;
+    const n = keep.events.length;
+    p.s.emit("surrender", { code: p.code });
+    await until(() => keep.events.length > n && (keep.saw("gameFinished").length || cur(ps, keep) !== p));
+    if (keep.saw("gameFinished").length) break;
+  }
+}
+
+// All the cards in play (hands + deck count + discards) — never lost or doubled
+function cardCount(ps, viewer) {
+  const st = viewer.state;
+  const inHands = st.players.reduce((a, x) => a + x.cardCount, 0);
+  return inHands + st.deckCount + st.discard.length;
+}
+
+module.exports = { harness, wait, until, bySeat, cur, move, surrenderAll, cardCount };
