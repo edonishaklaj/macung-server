@@ -1,0 +1,27 @@
+name: Claude review PR 31
+on:
+  push:
+    branches: [codex/claude-docs-check]
+    paths: [.github/workflows/claude-docs-check.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'edonishaklaj/macung-server' && github.actor == 'edonishaklaj'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 74a642753a5676f77def9d4dbd833995b6142644
+          persist-credentials: false
+      - run: node --test tests/*.test.js
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Review PR 31 without write access
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN"
+          cat roomStore.js server.js tests/restart.test.js | claude -p "In Albanian review room recovery on restart. Report only concrete correctness issues and fixes about timers, data loss or duplicate payments in up to 250 words. Do not make changes." --tools "" --disallowedTools "mcp__*" --max-turns 1 > "$RUNNER_TEMP/review.txt"
+          test -s "$RUNNER_TEMP/review.txt"
+          cat "$RUNNER_TEMP/review.txt" >> "$GITHUB_STEP_SUMMARY"
