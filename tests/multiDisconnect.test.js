@@ -205,6 +205,8 @@ test("9. several drop between rounds and come back before the deal → all in th
   const keep = bySeat(ps, next(next(next(cur(ps).seat, all), all), all));   // last in turn order
   await surrenderAll(ps, keep);                      // the other three surrender → keep wins
   await until(() => ps.every((p) => p.saw("gameFinished").length === 1));
+  // the winner is paid after gameFinished: count the total once the payments are confirmed
+  await until(() => keep.saw("paymentsSettled").length === 1);
   const t0 = h.total();
   const gone = ps.filter((p) => p !== keep).slice(0, 3);
   gone.forEach((p) => p.drop());

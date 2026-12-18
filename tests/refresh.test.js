@@ -25,7 +25,7 @@ async function refresh(p, { fresh = true } = {}) {
   p.connect();
   p.s.io.off("reconnect");
   await new Promise((r) => p.s.once("connect", r));
-  p.rejoinRes = await p.emit("rejoinRoom", { code: p.code, token: p.token, fresh });
+  p.rejoinRes = await p.emit("rejoinRoom", { code: p.code, token: p.token, fresh, accessToken: "t-" + p.name });
   return p.rejoinRes;
 }
 
@@ -118,12 +118,12 @@ test("6. too late (seat gone) or a wrong token → refused", async () => {
   await wait(GRACE_MS + 600);
   a.connect(); a.s.io.off("reconnect");
   await new Promise((r) => a.s.once("connect", r));
-  const late = await a.emit("rejoinRoom", { code: a.code, token: a.token, fresh: true });
+  const late = await a.emit("rejoinRoom", { code: a.code, token: a.token, fresh: true, accessToken: "t-" + a.name });
   assert.ok(late.error);
   const b = ps.find((p) => p !== a && p.s.connected);
   const x = h.player("X");
   for (const bad of [{ code: b.code, token: "nope" }, { code: b.code }, { code: b.code, token: 5 }, { code: 7, token: b.token }, { code: b.code, token: "x".repeat(500) }]) {
-    const r = await x.emit("rejoinRoom", { ...bad, fresh: true });
+    const r = await x.emit("rejoinRoom", { ...bad, fresh: true, accessToken: "t-X" });
     assert.ok(r && r.error, JSON.stringify(bad));
   }
   assert.equal(x.saw("yourHand").length, 0, "no cards for a stranger");
@@ -138,7 +138,7 @@ test("7. two tabs with the same seat → only the newest plays, one player", asy
   // second tab (a duplicated tab copies sessionStorage)
   const t2 = h.player(a.name + "b");
   Object.assign(t2, { code: a.code, token: a.token, seat: a.seat });
-  const res = await t2.emit("rejoinRoom", { code: a.code, token: a.token, fresh: true });
+  const res = await t2.emit("rejoinRoom", { code: a.code, token: a.token, fresh: true, accessToken: "t-" + a.name });
   assert.equal(res.seat, a.seat);
   await until(() => taken.length === 1);
   assert.equal(ps[0].state.players.length, 2);
@@ -154,6 +154,6 @@ test("7. two tabs with the same seat → only the newest plays, one player", asy
   assert.equal(ps[0].saw("playerLeft").length, 0);
   // a socket already in another room can't take this seat
   const other = await h.table(2);
-  const r2 = await other[0].emit("rejoinRoom", { code: a.code, token: a.token });
+  const r2 = await other[0].emit("rejoinRoom", { code: a.code, token: a.token, accessToken: "t-" + a.name });
   assert.ok(r2.error);
 });

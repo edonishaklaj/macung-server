@@ -223,18 +223,22 @@ test("11. Clear refusal (400): UNPAID (surely not paid, safe to fix once); scree
   assert.equal(calls("record_online_round", [d])[0].body.p_amount, 0, "stats count only what was saved");
 });
 
-test("12. Guests and accounts at one table: guests are never saved; a guest winner gets the chips on screen only (existing rule)", async () => {
-  // guest loser, account winner
-  let ps = await h.table(2, 1, { guests: [1] });
-  let d = dealerOf(ps);
-  if (d.guest) { ps.forEach((p) => p.s.disconnect()); ps = await h.table(2, 1, { guests: [0] }); d = dealerOf(ps); }
-  const g = ps.find((p) => p.guest);
-  await dealerWins(ps, "kent");
-  await wait(300);
-  assert.equal(h.rpc.filter((x) => x.body.p_user === undefined).length, 0, "no database call without an account");
-  assert.equal(calls("apply_online_chips", ps).length, 0, "a guest's loss brings the account winner nothing (nothing was taken)");
-  assert.equal(h.balanceOf(d), 10000);
-  assert.equal(ps[0].saw("gameFinished")[0].data.payments[g.seat], -100, "the guest's screen still shows the table amount");
+test("12. No guests at an online table: entering without a checked session is refused, no room, no database call", async () => {
+  const g = h.player("G");
+  const before = h.rpc.length;
+  const known = new Set(Object.keys(h.balances));
+  const sumKnown = () => [...known].reduce((a, id) => a + h.balances[id], 0);
+  const total = sumKnown();
+  for (const accessToken of [undefined, "", "wrong", "anon-G"]) {
+    const r = await g.emit("createRoom", { playerName: "G", tableId: 1, accessToken });
+    assert.equal(r.code, "AUTH_REQUIRED");
+    assert.equal(r.token, undefined);
+  }
+  // (calls still finishing from the previous test are not this player's)
+  const mine = h.rpc.slice(before).filter((x) => !known.has(x.body.p_user));
+  assert.equal(mine.length, 0, "no money call for the refused player");
+  assert.equal(sumKnown(), total, "no balance changed");
+  g.s.close();
 });
 
 test("13. A player waiting for the next round (pending) is not in the payments and pays nothing", async () => {

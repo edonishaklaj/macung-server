@@ -30,7 +30,11 @@ const supa = http.createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
-    if (req.url === "/auth/v1/user") return send({ id: uid(req.headers.authorization.slice(7)) });
+    if (req.url === "/auth/v1/user") {
+      const token = req.headers.authorization.slice(7);
+      if (!token.startsWith("t-")) { res.writeHead(401); return res.end("{}"); }
+      return send({ id: uid(token), is_anonymous: false });
+    }
     const b = body ? JSON.parse(body) : {};
     if (req.url.endsWith("/debit_online_chips")) {
       const d = Math.min(balances[b.p_user] || 0, b.p_amount);
@@ -82,7 +86,7 @@ function player(name) {
     return s;
   };
   p.emit = (ev, data) => new Promise((r) => p.s.emit(ev, data, r));
-  p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token }).then((res) => (p.rejoinRes = res));
+  p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token, accessToken: "t-" + p.name }).then((res) => (p.rejoinRes = res));
   // Internet drops (server sees the connection close); comes back after `ms`
   p.dropFor = async (ms) => {
     netDrop(p.s);

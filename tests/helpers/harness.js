@@ -38,13 +38,28 @@ function harness(env, { nodeArgs = [] } = {}) {
       const send = (o) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
       send.res = res;
       send.fail = (status) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end('{"message":"test error"}'); };
-      if (req.url === "/auth/v1/user") return send({ id: uid(req.headers.authorization.slice(7)) });
+      if (req.url === "/auth/v1/user") return auth(req.headers.authorization.slice(7), send);
       const b = body ? JSON.parse(body) : {};
       const fn = req.url.split("/").pop();
       const how = (h.hook && h.hook(fn, b)) || {};
       setTimeout(() => answer(fn, b, how, send), how.delay || 0);
     });
   });
+  // Test sessions only (no real account): "t-…" = a signed-in account,
+  // "anon-…" = an anonymous Supabase account, anything else = refused (401).
+  // h.authDown = the auth service fails (status, or "drop" = no answer);
+  // h.authDelay = ms before the answer; h.authCalls = tokens checked.
+  h.authCalls = [];
+  function auth(token, send) {
+    h.authCalls.push(token);
+    setTimeout(() => {
+      if (h.authDown === "drop") return send.res.destroy();
+      if (h.authDown) return send.fail(h.authDown);
+      if (token.startsWith("t-")) return send({ id: uid(token), aud: "authenticated", is_anonymous: false });
+      if (token.startsWith("anon-")) return send({ id: uid(token), aud: "authenticated", is_anonymous: true });
+      return send.fail(401);
+    }, h.authDelay || 0);
+  }
   // Like the SQL functions: never below 0, a failed call changes nothing.
   // Korrigjimi 01: how.after = the change IS saved, then that error status is
   // answered; how.drop = saved, then the connection is cut (answer lost).
@@ -128,7 +143,9 @@ function harness(env, { nodeArgs = [] } = {}) {
       return s;
     };
     p.emit = (ev, data) => new Promise((r) => p.s.emit(ev, data, r));
-    p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token }).then((res) => (p.rejoinRes = res));
+    // the page sends its current session with every rejoin
+    p.session = () => (p.guest ? undefined : "t-" + p.name);
+    p.rejoin = () => p.emit("rejoinRoom", { code: p.code, token: p.token, accessToken: p.session() }).then((res) => (p.rejoinRes = res));
     // Internet lost (the server sees "transport close"); no reconnect until back()
     p.drop = () => netDrop(p.s);
     // Leaving on purpose, like the game's exit button: leaveRoom, then close
@@ -146,7 +163,7 @@ function harness(env, { nodeArgs = [] } = {}) {
       p.hand = []; p.state = null;
       p.connect();
       await new Promise((r) => p.s.once("connect", r));
-      return p.emit("rejoinRoom", { code: p.code, token: p.token, fresh: true }).then((res) => (p.rejoinRes = res));
+      return p.emit("rejoinRoom", { code: p.code, token: p.token, fresh: true, accessToken: p.session() }).then((res) => (p.rejoinRes = res));
     };
     p.saw = (ev) => p.events.filter((e) => e.ev === ev);
     p.connect();
