@@ -46,7 +46,9 @@ test("shuffle: every card lands in every place equally often (no favoured seat)"
 
 let h;
 test.before(async () => {
-  h = harness({ RECONNECT_GRACE_MS: "4000", OFFLINE_TURN_MS: "300", TURN_TIMEOUT_MS: "60000" },
+  // DEAL_STEP_MS 0: no shared deal time before the first turn here (its 4+ s
+  // would outlast the 4 s seat time of these tests; it has its own tests in onlineDeal.test.js)
+  h = harness({ RECONNECT_GRACE_MS: "4000", OFFLINE_TURN_MS: "300", TURN_TIMEOUT_MS: "60000", DEAL_STEP_MS: "0" },
     { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
   await h.start();
 });

@@ -236,7 +236,34 @@ function gameState(r){
     playerCount:r.players.length,
     surrendered:[...r.surrendered],
     drawnSeats:[...r.drawnSeats],
+    deal:dealInfo(r),
   };
+}
+
+// Shpërndarja online: the cards are dealt at once here, the pages show them
+// arriving one by one. For that short, shared time the first turn waits
+// (scheduleAutoMove) — the same for every player, whatever their animation speed.
+// The deal itself (cards, order, turn) doesn't change. 0 turns it off.
+const DEAL_STEP_MS=Number.isFinite(Number(process.env.DEAL_STEP_MS))&&process.env.DEAL_STEP_MS!==""?Number(process.env.DEAL_STEP_MS):120;
+const DEAL_TAIL_MS=Number.isFinite(Number(process.env.DEAL_TAIL_MS))&&process.env.DEAL_TAIL_MS!==""?Number(process.env.DEAL_TAIL_MS):600;
+function dealIntroMs(playerCount){
+  if(DEAL_STEP_MS<=0) return 0;
+  return (playerCount*14+1)*DEAL_STEP_MS+DEAL_TAIL_MS;
+}
+// Time left of the deal's shared interval; 0 once anybody moved after the deal
+// (an older page may discard at once) or once the time is over.
+function dealIntroLeft(r,t=Date.now()){
+  if(!r.dealAt||!r.dealIntroMs||r.roundEnded) return 0;
+  if(r.phase!=="discard"||r.current!==r.dealer||r.discard.length>0) return 0;
+  return Math.max(0,r.dealAt+r.dealIntroMs-t);
+}
+// What the pages need for the animation: which deal (a new one, or the same one
+// again after a refresh), how long the shared time is and how much of it passed.
+function dealInfo(r){
+  const t=Date.now();
+  const left=dealIntroLeft(r,t);
+  if(left<=0) return null;
+  return {n:r.dealId,introMs:r.dealIntroMs,elapsedMs:r.dealIntroMs-left};
 }
 
 function broadcast(code){
@@ -271,12 +298,14 @@ function scheduleAutoMove(r){
   const p=r.players.find(x=>x.seat===r.current);
   if(!p||r.surrendered.has(p.seat)) return;
   const turn=r.turnSeq=(r.turnSeq||0)+1;
+  // the first turn of a round starts once the deal has been shown (dealInfo)
+  const intro=dealIntroLeft(r);
   r.autoMoveTimer=setTimeout(()=>{
     r.autoMoveTimer=null;
     if(rooms[r.code]!==r||!r.started||r.roundEnded||r.players.length<2||r.turnSeq!==turn) return;
     if(r.current!==p.seat||!r.players.includes(p)) return;
     autoMove(r,p);
-  },p.disconnected?OFFLINE_TURN_MS:TURN_TIMEOUT_MS);
+  },intro+(p.disconnected?OFFLINE_TURN_MS:TURN_TIMEOUT_MS));
 }
 
 function autoMove(r,p){
@@ -330,6 +359,9 @@ function dealRound(code){
   // Dealer starts with 15 cards and must discard first
   r.phase="discard";
   r.current=ds;
+  r.dealId=crypto.randomUUID();
+  r.dealAt=Date.now();
+  r.dealIntroMs=dealIntroMs(r.players.length);
 
   broadcast(code);
 }
