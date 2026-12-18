@@ -53,13 +53,21 @@ të verifikuar nga serveri (`verifyAccount` në `chips.js`) para çdo dhome, ven
 `rejoinRoom` kërkon tokenin e vendit dhe sesionin e së njëjtës llogari; pronari nuk zhvendoset para se verifikimi të ketë sukses.
 Numëruesi `/presence` mbetet edhe për vizitorët.
 
+## Shpërndarja online
+
+Serveri i shpërndan kartat menjëherë si më parë (të njëjtat karta, renditje dhe radhë; dealer-i 15, të tjerët 14).
+`gameUpdate` ka tani edhe `deal: {n, introMs, elapsedMs}` gjatë kohës së përbashkët të animacionit
+(`(lojtarë×14+1)×DEAL_STEP_MS + DEAL_TAIL_MS`, parazgjedhur 120 ms dhe 600 ms: 4,08 / 5,76 / 7,44 s për 2/3/4 lojtarë);
+pas lëvizjes së parë ose pas kësaj kohe është `null`. Vetëm radha e parë e raundit (`scheduleAutoMove`) pret këtë kohë,
+pastaj vlejnë kohët e zakonshme. `DEAL_STEP_MS=0` e çaktivizon. Faqet e vjetra e injorojnë fushën dhe luajnë si më parë.
+
 ## Testet
 
 ```bash
 npm test
 ```
 
-163 teste (~3–4 min). Nuk prekin databazën e prodhimit: përdorin Supabase të simuluar dhe nuk dërgojnë njoftime.
+170 teste (~3–4 min). Nuk prekin databazën e prodhimit: përdorin Supabase të simuluar dhe nuk dërgojnë njoftime.
 
 ## Publikimi
 
