@@ -4,7 +4,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound } = require("./chips");
 const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
 const { cleanInput, EventLimiter } = require("./input");
@@ -497,6 +497,11 @@ function endRoundBySurrender(code, winnerSeat){
 // is always a function, and its errors (sync or async) are logged, not thrown.
 // B4: the data is also checked and trimmed (cleanInput), and a connection
 // that sends too many messages has the extra ones dropped (limiter).
+// Errors the page can tell apart (code): log in again vs. the check is down for now
+const AUTH_REQUIRED={error:"Për të luajtur online, kyçu ose krijo një llogari.",code:"AUTH_REQUIRED"};
+const AUTH_UNAVAILABLE={error:"Llogaria nuk mund të verifikohet tani. Provo përsëri pas pak.",code:"AUTH_UNAVAILABLE",retry:true};
+const SEAT_OTHER_ACCOUNT={error:"Ky vend i përket një llogarie tjetër.",code:"SEAT_OTHER_ACCOUNT"};
+
 function safeHandler(event, fn, limiter, onFlood){
   return (...args)=>{
     const raw=args[0]&&typeof args[0]==="object"&&!Array.isArray(args[0])?args[0]:{};
@@ -609,13 +614,26 @@ io.on("connection",(socket)=>{
     joining=true;
     return false;
   }
-  async function signIn(accessToken){
-    try{ return await verifyUser(accessToken); } finally{ joining=false; }
+  // Online play only with an account checked by Supabase (never as a guest).
+  // Returns the account id, or null after answering the player with an error:
+  //   AUTH_REQUIRED    – no/invalid/expired/anonymous session → log in
+  //   AUTH_UNAVAILABLE – the check could not be done now → try again
+  // After the wait, the connection must still be open and not seated anywhere
+  // (a rejoin may have seated it meanwhile).
+  async function signIn(accessToken,cb){
+    let v;
+    try{ v=await verifyAccount(accessToken); } finally{ joining=false; }
+    if(v.status==="unavailable"){ cb(AUTH_UNAVAILABLE); return null; }
+    if(v.status!=="ok"){ cb(AUTH_REQUIRED); return null; }
+    if(!socket.connected) return null;
+    if(getRoomBySocket(socket.id)){ cb({error:"Je tashmë në një dhomë"}); return null; }
+    return v.userId;
   }
 
   on("createRoom",async({playerName,tableId,accessToken},cb)=>{
     if(alreadyInRoom(cb)) return;
-    const userId=await signIn(accessToken);
+    const userId=await signIn(accessToken,cb);
+    if(!userId) return;
     const code=makeCode(rooms);
     rooms[code]=newRoom(tableId);
     rooms[code].code=code;
@@ -633,7 +651,8 @@ io.on("connection",(socket)=>{
       return;
     }
     if(alreadyInRoom(cb)) return;
-    const userId=await signIn(accessToken);
+    const userId=await signIn(accessToken,cb);
+    if(!userId) return;
     const code=normalizeCode(typed);
     const r=rooms[code];
     if(!r){
@@ -667,7 +686,8 @@ io.on("connection",(socket)=>{
 
   on("findRoom",async({playerName,tableId,accessToken},cb)=>{
     if(alreadyInRoom(cb)) return;
-    const userId=await signIn(accessToken);
+    const userId=await signIn(accessToken,cb);
+    if(!userId) return;
     const open=Object.values(rooms).find(r=>
       !r.started&&r.tableId===tableId&&(r.players.length+r.pending.length)<4&&!hasAccount(r,userId)
     );
@@ -826,15 +846,27 @@ io.on("connection",(socket)=>{
   // the client sends the token it got when it joined and takes its seat again.
   // Pika 11: also after a page refresh (fresh:true) — the page has no game state
   // yet, so the server sends the table, my cards and the last result again.
-  on("rejoinRoom",({code,token,fresh}={},cb)=>{
+  on("rejoinRoom",async({code,token,fresh,accessToken}={},cb)=>{
     const reply=typeof cb==="function"?cb:()=>{};
     if(typeof code!=="string"||typeof token!=="string"||token.length>64){ reply({error:"Nuk je më në këtë dhomë"}); return; }
-    const r=rooms[code];
-    const p=r&&[...r.players,...r.pending].find(x=>x.token===token);
-    if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
+    const seatOf=()=>{ const r=rooms[code]; return r&&[...r.players,...r.pending].find(x=>x.token===token); };
+    if(!seatOf()){ reply({error:"Nuk je më në këtë dhomë"}); return; }
     // Pika 11: one connection = one seat; a connection already sitting elsewhere can't take this one
-    const other=getRoomBySocket(socket.id);
-    if(other&&other.code!==code){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
+    const otherRoom=()=>{ const o=getRoomBySocket(socket.id); return o&&o.code!==code; };
+    if(otherRoom()){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
+    // The seat token alone is not enough: the session must be the same checked
+    // account that owns the seat. Nothing changes for the seat's owner (no
+    // move, no sessionTaken, no cards/result/balance) before this succeeds.
+    const v=await verifyAccount(accessToken);
+    if(v.status==="unavailable"){ reply(AUTH_UNAVAILABLE); return; }
+    if(v.status!=="ok"){ reply(AUTH_REQUIRED); return; }
+    // after the wait: still connected, the room and the seat still there, not seated elsewhere
+    if(!socket.connected) return;
+    const r=rooms[code];
+    const p=seatOf();
+    if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
+    if(!p.userId||p.userId!==v.userId){ reply(SEAT_OTHER_ACCOUNT); return; }
+    if(otherRoom()){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
     // Pika 11: the same seat opened in a second tab (or the old page still alive):
     // the newest page plays, the older one is told and leaves the room's broadcasts.
     // Same seat, same token → never a second player and never a second payment.

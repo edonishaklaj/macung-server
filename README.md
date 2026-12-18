@@ -36,8 +36,22 @@ npm ci
 npm start
 ```
 
-Serveri hapet në `http://localhost:3001` (ose `PORT`). Pa `SUPABASE_SERVICE_ROLE_KEY` loja funksionon, por chips nuk paguhen.
+Serveri hapet në `http://localhost:3001` (ose `PORT`). Pa `SUPABASE_SERVICE_ROLE_KEY` loja online nuk hapet: llogaria nuk mund të verifikohet (`AUTH_UNAVAILABLE`).
 Variablat e ambientit janë te `.env.example` (vetëm emrat, pa vlera). Mos përdor kredencialet e prodhimit lokalisht.
+
+## Loja online vetëm me llogari
+
+`createRoom`, `joinRoom`, `findRoom` dhe `rejoinRoom` kërkojnë `accessToken` të sesionit Supabase,
+të verifikuar nga serveri (`verifyAccount` në `chips.js`) para çdo dhome, vendi apo rikthimi. Nuk ka hyrje si Guest.
+
+| `code` në përgjigje | Kuptimi | Faqja |
+|---|---|---|
+| `AUTH_REQUIRED` | pa sesion, sesion i pavlefshëm/i skaduar ose llogari anonime | hap «Kyçu» |
+| `AUTH_UNAVAILABLE` (`retry:true`) | verifikimi nuk u bë dot tani (Supabase/rrjeti) | provo përsëri |
+| `SEAT_OTHER_ACCOUNT` | tokeni i vendit me sesion të një llogarie tjetër | vendi nuk merret |
+
+`rejoinRoom` kërkon tokenin e vendit dhe sesionin e së njëjtës llogari; pronari nuk zhvendoset para se verifikimi të ketë sukses.
+Numëruesi `/presence` mbetet edhe për vizitorët.
 
 ## Testet
 
@@ -45,7 +59,7 @@ Variablat e ambientit janë te `.env.example` (vetëm emrat, pa vlera). Mos për
 npm test
 ```
 
-129 teste (~3 min). Nuk prekin databazën e prodhimit: përdorin Supabase të simuluar dhe nuk dërgojnë njoftime.
+163 teste (~3–4 min). Nuk prekin databazën e prodhimit: përdorin Supabase të simuluar dhe nuk dërgojnë njoftime.
 
 ## Publikimi
 

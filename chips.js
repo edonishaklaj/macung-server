@@ -30,6 +30,42 @@ async function verifyUser(accessToken, fetchFn = fetch) {
   }
 }
 
+// Online play needs an account checked by Supabase. Unlike verifyUser (which
+// treats every problem as "guest", used by the /presence counter), this tells
+// apart why a token was not accepted:
+//   {status:"ok", userId}  – a real (not anonymous) account
+//   {status:"invalid"}     – no token, wrong or expired token, or the token
+//                            belongs to an anonymous account → log in again
+//   {status:"unavailable"} – the check itself could not be done (Supabase not
+//                            reached, its error, no service key) → try again
+// Never logs the token or the account's details.
+async function verifyAccount(accessToken, fetchFn = fetch) {
+  if (typeof accessToken !== "string" || !accessToken) return { status: "invalid" };
+  if (!SERVICE_KEY) return { status: "unavailable" };
+  let res;
+  try {
+    res = await fetchFn(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (e) {
+    report("ERROR", "auth.verify", "account check failed (auth service unreachable) — online entry refused, player may retry", { reason: e?.cause?.code || e?.code || e?.name });
+    return { status: "unavailable" };
+  }
+  // 401/403 = expired or wrong token; 400/404/422 = a token Supabase does not accept (e.g. user deleted)
+  if (res.status === 401 || res.status === 403 || res.status === 400 || res.status === 404 || res.status === 422) return { status: "invalid" };
+  if (!res.ok) {
+    report("ERROR", "auth.verify", "account check failed — online entry refused, player may retry", { status: res.status });
+    return { status: "unavailable" };
+  }
+  let user;
+  try { user = await res.json(); }
+  catch (e) { report("ERROR", "auth.verify", "account check answer unreadable", {}); return { status: "unavailable" }; }
+  if (typeof user?.id !== "string" || !UUID.test(user.id)) return { status: "invalid" };
+  if (user.is_anonymous === true) return { status: "invalid", anonymous: true };
+  return { status: "ok", userId: user.id };
+}
+
 // Korrigjimi 01: every money call ends in one of three states:
 //   ok      – the database confirmed it (and its answer was read)
 //   failed  – it surely changed nothing (server not reached, or refused it:
@@ -137,4 +173,4 @@ async function recordOnlineRound(userId, won, amount, fetchFn = fetch, op) {
   return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound", op)).status;
 }
 
-module.exports = { verifyUser, applyChips, debitChips, recordOnlineRound };
+module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound };

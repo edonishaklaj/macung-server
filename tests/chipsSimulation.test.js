@@ -8,9 +8,8 @@
 //  - a player who left mid-round pays like a loser (B6); if nobody closed
 //    with Kent/Maçung (everyone else surrendered/left) that is the Kent value;
 //  - a surrendered player who left still loses the fee to the winner (A36);
-//  - the winner's account gets exactly what was really taken; a guest winner
-//    gets it on screen only (guests are never saved), so those chips leave
-//    the accounts — the existing rule for guests, counted here as "to guest".
+//  - the winner's account gets exactly what was really taken. (Guests can no
+//    longer sit at an online table, so the "to guest" column stays 0.)
 // Per round: every account balance must equal the model, the sum of all
 // accounts must change by exactly what went to guest winners (unexplained
 // difference 0), the stats are written once per account, and the amounts sent
@@ -57,7 +56,9 @@ async function session(id, rand, budget) {
   const guests = [];
   const balances = [];
   for (let i = 0; i < n; i++) {
-    if (rand() < 0.2) guests.push(i);
+    // online play needs a checked account now (no guests at a table); the
+    // draw is kept so the seeded rounds stay the same
+    rand();
     balances.push(rand() < 0.3 ? pick(rand, [0, 10, 30, 60, 150, 250, 999]) : 10000);
   }
   if (guests.length === n) guests.pop();
@@ -257,7 +258,7 @@ test(`Pika 06: ${ROUNDS}+ automatic rounds on all 5 tables — model = database,
   assert.ok(rows.some((r) => r.type.includes("largim")));
   assert.ok(rows.some((r) => r.type.includes("dorëzim e largim")));
   assert.ok(rows.some((r) => r.type.startsWith("Të tjerët")));
-  assert.ok(rows.some((r) => r.guests > 0) && rows.some((r) => r.low));
+  assert.ok(rows.every((r) => r.guests === 0) && rows.some((r) => r.low));
 
   // Summary (written to a file for the report)
   const key = (r) => `${r.tableId}|${r.n}|${r.type}`;
