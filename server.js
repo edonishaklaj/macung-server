@@ -221,6 +221,7 @@ function roomInfo(code){
 
 function gameState(r){
   return {
+    reactions:true,
     code:r.code,
     tableId:r.tableId,
     current:r.current,
@@ -741,6 +742,21 @@ io.on("connection",(socket)=>{
       cb({code,seat:0,pending:false,token:rooms[code].players[0].token});
       io.to(code).emit("roomUpdate",roomInfo(code));
     }
+  });
+
+  // Short-lived reactions only. Seat and recipients come from this room.
+  let nextReaction = 0;
+  on("reaction", ({code,roundNum,emoji},reply)=>{
+    const r=rooms[code];
+    if(!r?.started || r.roundEnded || r.roundNum!==roundNum ||
+       !["👍","👏","😂","😮","❤️","🤝"].includes(emoji) || Date.now()<nextReaction)
+      return reply(false);
+    const sender=r.players.find(p=>p.id===socket.id && !p.disconnected);
+    if(!sender?.userId || r.surrendered.has(sender.seat)) return reply(false);
+    nextReaction=Date.now()+2500;
+    for(const player of r.players) if(!player.disconnected)
+      io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,emoji});
+    reply(true);
   });
 
   on("startGame",({code})=>{
