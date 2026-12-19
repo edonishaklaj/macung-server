@@ -15,6 +15,7 @@ const { checkRoom, watchRooms } = require("./gameCheck");
 const { ClientReports } = require("./clientReports");
 const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
+const { attachInvites } = require("./friendInvite");
 const { friendIds } = require("./chips");
 
 const app = express();
@@ -1148,6 +1149,7 @@ presenceNs.on("connection",async(socket)=>{
   if(!presence.add(socket.id,{userId,guestId:guest,address:clientAddress(socket)})){ socket.disconnect(true); return; }
   socket.on("disconnect",()=>presence.remove(socket.id));
   if(userId) attachFriends(socket,presence,rooms,offset=>friendIds(token,offset));
+  if(userId) attachInvites(socket,userId,rooms,presence,presenceNs,offset=>friendIds(token,offset));
   socket.emit("online",presence.snapshot());
 });
 
