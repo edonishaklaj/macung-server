@@ -41,6 +41,7 @@ function harness(env, { nodeArgs = [] } = {}) {
       if (req.url === "/auth/v1/user") return auth(req.headers.authorization.slice(7), send);
       const b = body ? JSON.parse(body) : {};
       const fn = req.url.split("/").pop();
+      if (fn === "macung_list_friends" && h.friendPage) return send(h.friendPage(req.headers.authorization,b));
       const how = (h.hook && h.hook(fn, b)) || {};
       setTimeout(() => answer(fn, b, how, send), how.delay || 0);
     });
