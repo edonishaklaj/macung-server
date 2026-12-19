@@ -174,3 +174,17 @@ async function recordOnlineRound(userId, won, amount, fetchFn = fetch, op) {
 }
 
 module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound };
+
+// Use the caller's JWT for the scoped friends RPC, never the server key as
+// the bearer. No profile response or credential is logged.
+module.exports.friendIds = async function friendIds(token, offset, fetchFn = fetch) {
+  if (!token || !SERVICE_KEY) return null;
+  const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/macung_list_friends`, {
+    method:"POST", headers:{apikey:SERVICE_KEY, Authorization:`Bearer ${token}`, "Content-Type":"application/json"},
+    body:JSON.stringify({p_offset:offset}), signal:AbortSignal.timeout(5000)
+  });
+  if (!res.ok) return null;
+  const rows = await res.json();
+  if (!Array.isArray(rows) || !rows.every(row=>typeof row?.id==="string" && UUID.test(row.id))) return null;
+  return rows.slice(0,20).map(row=>row.id);
+};
