@@ -14,6 +14,8 @@ const { report, roomRef, userRef, shortStack } = require("./monitor");
 const { checkRoom, watchRooms } = require("./gameCheck");
 const { ClientReports } = require("./clientReports");
 const { Presence } = require("./presence");
+const { attachFriends } = require("./friendPresence");
+const { friendIds } = require("./chips");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -1133,7 +1135,7 @@ io.on("connection",(socket)=>{
 });
 
 // Pika 14: players online now (see presence.js). Its own namespace, so the
-// game's events and rooms are untouched; clients only listen, never send.
+// game events and rooms are untouched. Public counts remain anonymous.
 const presenceNs=io.of("/presence");
 const presence=new Presence({
   throttleMs:Number(process.env.PRESENCE_THROTTLE_MS)||2000,
@@ -1145,6 +1147,7 @@ presenceNs.on("connection",async(socket)=>{
   if(!socket.connected) return; // closed while the account was checked
   if(!presence.add(socket.id,{userId,guestId:guest,address:clientAddress(socket)})){ socket.disconnect(true); return; }
   socket.on("disconnect",()=>presence.remove(socket.id));
+  if(userId) attachFriends(socket,presence,rooms,offset=>friendIds(token,offset));
   socket.emit("online",presence.snapshot());
 });
 
