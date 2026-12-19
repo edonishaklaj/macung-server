@@ -222,6 +222,7 @@ function roomInfo(code){
 function gameState(r){
   return {
     reactions:true,
+    quickMessages:true,
     code:r.code,
     tableId:r.tableId,
     current:r.current,
@@ -746,16 +747,22 @@ io.on("connection",(socket)=>{
 
   // Short-lived reactions only. Seat and recipients come from this room.
   let nextReaction = 0;
-  on("reaction", ({code,roundNum,emoji},reply)=>{
+  on("reaction", ({code,roundNum,emoji,phrase},reply)=>{
+    // Send only known phrase IDs; emoji and phrases share the cooldown.
+    const quick=phrase!==undefined;
+    const allowed=quick
+      ? emoji===undefined && ["hello","goodLuck","wellPlayed","thanks"].includes(phrase)
+      : ["👍","👏","😂","😮","❤️","🤝"].includes(emoji);
     const r=rooms[code];
     if(!r?.started || r.roundEnded || r.roundNum!==roundNum ||
-       !["👍","👏","😂","😮","❤️","🤝"].includes(emoji) || Date.now()<nextReaction)
+       !allowed || Date.now()<nextReaction)
       return reply(false);
     const sender=r.players.find(p=>p.id===socket.id && !p.disconnected);
     if(!sender?.userId || r.surrendered.has(sender.seat)) return reply(false);
     nextReaction=Date.now()+2500;
+    const content=quick ? {phrase} : {emoji};
     for(const player of r.players) if(!player.disconnected)
-      io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,emoji});
+      io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,...content});
     reply(true);
   });
 
