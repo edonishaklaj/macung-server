@@ -75,6 +75,9 @@ const rooms = {};
 // B8: too many wrong room codes from one address → wait a while
 const joinLimiter=new JoinLimiter();
 const MAX_WRONG_CODES_PER_SOCKET=5;
+// Emoji players may send at an online table (the client offers the same list).
+const REACTION_EMOJIS=["😂","😍","😡","😢","😎","👏","🔥","🤣","😮","👍","❤️","🤦"];
+const REACTION_COOLDOWN_MS=2000;
 setInterval(()=>joinLimiter.sweep(),10*60*1000).unref();
 
 // B5: one account = one seat per room (two tabs would show two hands and
@@ -749,20 +752,23 @@ io.on("connection",(socket)=>{
   });
 
   // Short-lived reactions only. Seat and recipients come from this room.
+  // One reaction every 2 seconds per player (kept on the seat, so a reconnect
+  // does not skip the pause) and per connection.
   let nextReaction = 0;
   on("reaction", ({code,roundNum,emoji,phrase},reply)=>{
     // Send only known phrase IDs; emoji and phrases share the cooldown.
     const quick=phrase!==undefined;
     const allowed=quick
       ? emoji===undefined && ["hello","goodLuck","wellPlayed","thanks"].includes(phrase)
-      : ["👍","👏","😂","😮","❤️","🤝"].includes(emoji);
+      : REACTION_EMOJIS.includes(emoji);
     const r=rooms[code];
+    const now=Date.now();
     if(!r?.started || r.roundEnded || r.roundNum!==roundNum ||
-       !allowed || Date.now()<nextReaction)
+       !allowed || now<nextReaction)
       return reply(false);
     const sender=r.players.find(p=>p.id===socket.id && !p.disconnected);
-    if(!sender?.userId || r.surrendered.has(sender.seat)) return reply(false);
-    nextReaction=Date.now()+2500;
+    if(!sender?.userId || r.surrendered.has(sender.seat) || now<(sender.nextReaction||0)) return reply(false);
+    nextReaction=sender.nextReaction=now+REACTION_COOLDOWN_MS;
     const content=quick ? {phrase} : {emoji};
     for(const player of r.players) if(!player.disconnected)
       io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,...content});
