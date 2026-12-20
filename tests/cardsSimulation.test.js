@@ -26,6 +26,9 @@ let h;
 test.before(async () => {
   h = harness({ RECONNECT_GRACE_MS: "5000", OFFLINE_TURN_MS: "150", TURN_TIMEOUT_MS: "60000" },
     { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
+  // Pika 48: a rematch needs the table's Maçung value; this test is about the
+  // cards, so nobody runs out of chips here
+  h.defaultBalance = 1e9;
   await h.start();
 });
 test.after(() => h.stop());
