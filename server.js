@@ -18,7 +18,7 @@ const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
 const { attachInvites } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
-const { attachPlayerSafety, blockPeers } = require("./playerSafety");
+const { attachPlayerSafety, attachPublicProfile, blockPeers } = require("./playerSafety");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -993,6 +993,7 @@ io.on("connection",(socket)=>{
 
   // Pika 49: block or report a seated player (resolved by the server).
   attachPlayerSafety(on,socket,rooms);
+  attachPublicProfile(on,socket,rooms);
 
   on("startGame",({code})=>{
     const r=rooms[code];
