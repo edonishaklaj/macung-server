@@ -19,6 +19,7 @@ const { attachFriends } = require("./friendPresence");
 const { attachInvites } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, blockPeers } = require("./playerSafety");
+const { attachTableProfile, attachProfileStatus, relationOf } = require("./publicProfile");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -993,6 +994,7 @@ io.on("connection",(socket)=>{
 
   // Pika 49: block or report a seated player (resolved by the server).
   attachPlayerSafety(on,socket,rooms);
+  attachTableProfile(on,socket,rooms,()=>presence); // Pika 59
 
   on("startGame",({code})=>{
     const r=rooms[code];
@@ -1353,7 +1355,9 @@ presenceNs.on("connection",async(socket)=>{
   if(!presence.add(socket.id,{userId,guestId:guest,address:clientAddress(socket)})){ socket.disconnect(true); return; }
   socket.on("disconnect",()=>presence.remove(socket.id));
   if(userId) attachFriends(socket,presence,rooms,offset=>friendIds(token,offset));
-  if(userId) attachInvites(socket,userId,rooms,presence,presenceNs,offset=>friendIds(token,offset));
+  if(userId) attachInvites(socket,userId,rooms,presence,presenceNs,offset=>friendIds(token,offset),
+    async id=>await relationOf(token,id)==="friends");
+  if(userId) attachProfileStatus(socket,token,rooms,presence); // Pika 59
   socket.emit("online",presence.snapshot());
 });
 

@@ -1,5 +1,7 @@
 // Private, transient invitations only. Joining still goes through joinRoom.
-function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
+// Pika 59: from a public profile the friends-list page is unknown, so
+// offset may be left out; then isFriend(id) asks the database instead.
+function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, isFriend = async () => false) {
   let busy = false, next = 0;
   socket.on("inviteFriend", async (data, reply) => {
     if (typeof reply !== "function") return;
@@ -7,7 +9,7 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
     if (busy || Date.now() < next || typeof code !== "string" ||
         !/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code) ||
         typeof id !== "string" || id.length > 36 || id === userId ||
-        !Number.isSafeInteger(offset) || offset < 0 || offset % 20) return reply(false);
+        (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0 || offset % 20))) return reply(false);
 
     const room = rooms[code];
     const host = () => room && rooms[code] === room && !room.started &&
@@ -19,9 +21,9 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
     next = Date.now() + 1500;
     let sent = false;
     try {
-      const ids = await fetchPage(offset);
+      const friend = offset === undefined ? await isFriend(id) : (await fetchPage(offset))?.includes(id);
       const sender = host();
-      if (socket.connected && sender && ids?.includes(id)) {
+      if (socket.connected && sender && friend === true) {
         const now = Date.now();
         const recent = room.invites ||= new Map();
         for (const [target, until] of recent) if (until <= now) recent.delete(target);
