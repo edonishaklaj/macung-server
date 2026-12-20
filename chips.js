@@ -188,3 +188,23 @@ module.exports.friendIds = async function friendIds(token, offset, fetchFn = fet
   if (!Array.isArray(rows) || !rows.every(row=>typeof row?.id==="string" && UUID.test(row.id))) return null;
   return rows.slice(0,20).map(row=>row.id);
 };
+
+// Pika 48: the account's current online balance (euro cents), read with the
+// server key before a rematch. Returns {status:"ok"|"unavailable"|"skipped", balance}.
+module.exports.readBalance = async function readBalance(userId, fetchFn = fetch) {
+  if (!SERVICE_KEY || typeof userId !== "string" || !UUID.test(userId)) return { status: "skipped", balance: null };
+  let res;
+  try {
+    res = await fetchFn(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}&select=balance`, {
+      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch { return { status: "unavailable", balance: null }; }
+  if (!res.ok) return { status: "unavailable", balance: null };
+  let rows;
+  try { rows = await res.json(); } catch { return { status: "unavailable", balance: null }; }
+  const balance = Array.isArray(rows) ? rows[0]?.balance : null;
+  // no profile row = no chips
+  if (Array.isArray(rows) && rows.length === 0) return { status: "ok", balance: 0 };
+  return Number.isInteger(balance) ? { status: "ok", balance } : { status: "unavailable", balance: null };
+};

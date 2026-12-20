@@ -25,7 +25,7 @@ function harness(env, { nodeArgs = [] } = {}) {
     if (!h.ids[token]) {
       const n = String(Object.keys(h.ids).length + 1).padStart(12, "0");
       h.ids[token] = `00000000-0000-4000-8000-${n}`;
-      h.balances[h.ids[token]] = h.opening[token] ?? 10000;
+      h.balances[h.ids[token]] = h.opening[token] ?? h.defaultBalance ?? 10000;
     }
     return h.ids[token];
   };
@@ -39,6 +39,13 @@ function harness(env, { nodeArgs = [] } = {}) {
       send.res = res;
       send.fail = (status) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end('{"message":"test error"}'); };
       if (req.url === "/auth/v1/user") return auth(req.headers.authorization.slice(7), send);
+      // Pika 48: the balance read before a rematch (h.balanceDown = not readable)
+      if (req.url.startsWith("/rest/v1/profiles?")) {
+        const id = new URL(req.url, "http://x").searchParams.get("id").replace(/^eq\./, "");
+        h.balanceReads = (h.balanceReads || 0) + 1;
+        if (h.balanceDown) return send.fail(h.balanceDown);
+        return send(id in h.balances ? [{ balance: h.balances[id] }] : []);
+      }
       const b = body ? JSON.parse(body) : {};
       const fn = req.url.split("/").pop();
       if (fn === "macung_list_friends" && h.friendPage) return send(h.friendPage(req.headers.authorization,b));

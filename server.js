@@ -16,7 +16,7 @@ const { ClientReports } = require("./clientReports");
 const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
 const { attachInvites } = require("./friendInvite");
-const { friendIds } = require("./chips");
+const { friendIds, readBalance } = require("./chips");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -421,7 +421,8 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
-  Promise.all(taken).then(async results=>{
+  // Pika 48: a rematch reads the balances only after this round is paid
+  r.settling=Promise.all(taken).then(async results=>{
     // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
     // (surely not taken) or is unknown (may be taken) is reported for a check;
     // the winner gets only what was surely taken.
@@ -527,6 +528,7 @@ function endRoundBySurrender(code, winnerSeat){
     roundNum:r.roundNum,
   };
   io.to(code).emit("gameFinished",r.lastResult);
+  beginRematch(r);
 }
 
 // B2: one bad message must never stop the server for everyone. Every event
@@ -561,7 +563,7 @@ function safeHandler(event, fn, limiter, onFlood){
 
 // Pika 09: an error inside a game event, reported with the part of the game it hit
 const EVENT_CAT={createRoom:"room.create",findRoom:"room.create",joinRoom:"room.join",rejoinRoom:"reconnect",
-  startGame:"round.deal",newRound:"round.start",drawDeck:"game.move",drawDiscard:"game.move",discardCard:"game.move",
+  startGame:"round.deal",newRound:"round.start",rematchAccept:"round.start",drawDeck:"game.move",drawDiscard:"game.move",discardCard:"game.move",
   surrender:"game.move",finishGame:"round.end",leaveRoom:"room.leave",disconnect:"room.leave"};
 function handlerError(event,e,data){
   const r=data&&typeof data.code==="string"?rooms[data.code]:null;
@@ -605,6 +607,9 @@ function afterLeave(r,leaverName){
   r.afterLeaveName=null;
   if(r.players.length===1&&r.pending.length>0){
     if(!r.roundEnded) endRoundBySurrender(r.code, r.players[0].seat);
+  } else if(r.players.length<2&&r.roundEnded&&r.readyTimer){
+    // Pika 48: between games the rematch handles it (alone → wait or lobby)
+    maybeStartRematch(r);
   } else if(r.players.length<2){
     // Only 1 player remains → game can't continue. B6: if the round was
     // still running, the one who stays wins it and the leavers pay.
@@ -622,6 +627,190 @@ function afterLeave(r,leaverName){
     r.phase="draw"; r.hasDrawn=false;
     broadcast(r.code);
   }
+}
+
+// ── Pika 48: revanshi me të njëjtët lojtarë ────────────────────────────────
+// After every game the same room offers a rematch: same code, table and fees.
+// The server keeps the 30 s countdown and every player's answer, and sends
+// them to all pages (rematchUpdate). Everyone accepts → the next game starts
+// at once. At the end of the time the players who accepted go on (at least 2);
+// the others leave the table. Alone → wait for new players or go to the lobby.
+// Only who has the chips for the table's highest loss (Maçung) may accept.
+const REMATCH_MS=Number(process.env.REMATCH_MS)||30000;
+const tableOf=r=>TABLES.find(t=>t.id===r.tableId)||TABLES[0];
+const minChips=r=>tableOf(r).macung;
+const rematchOpen=r=>!!(rooms[r.code]===r&&r.started&&r.roundEnded&&r.readyTimer);
+
+// The room creator's role goes to the next player in turn order (0→3→2→1)
+function passHost(r){
+  const seats=new Set([...r.players,...r.pending].map(p=>p.seat));
+  if(seats.has(r.host)||seats.size===0) return;
+  let h=(r.host+3)%4;
+  for(let i=0;i<4&&!seats.has(h);i++) h=(h+3)%4;
+  r.host=h;
+}
+
+function rematchInfo(r){
+  const here=new Set([...r.players,...r.pending].map(p=>p.seat));
+  return {
+    roundNum:r.roundNum,
+    endsInMs:Math.max(0,(r.rematchEnds||0)-Date.now()),
+    totalMs:REMATCH_MS,
+    host:r.host,
+    minChips:minChips(r),
+    players:[
+      ...r.players.map(p=>({seat:p.seat,name:p.name,status:r.readyVotes.has(p.seat)?"accepted":"waiting",offline:!!p.disconnected})),
+      // joined during the game: they came to play the next one
+      ...r.pending.map(p=>({seat:p.seat,name:p.name,status:"accepted",joined:true,offline:!!p.disconnected})),
+      ...(r.rematchLeft||[]).filter(x=>!here.has(x.seat)).map(x=>({seat:x.seat,name:x.name,status:"left"})),
+    ],
+  };
+}
+function sendRematch(r){
+  if(!rematchOpen(r)) return;
+  io.to(r.code).emit("rematchUpdate",rematchInfo(r));
+  // older pages: "X/Y gati"
+  io.to(r.code).emit("readyUpdate",{ready:r.readyVotes.size,total:r.players.length});
+}
+function beginRematch(r){
+  if(rooms[r.code]!==r||!r.roundEnded) return;
+  if(r.readyTimer) clearTimeout(r.readyTimer);
+  r.readyVotes=new Set();
+  r.rematchLeft=[];
+  r.rematchChecking=new Set();
+  r.rematchStarting=false;
+  r.rematchEnds=Date.now()+REMATCH_MS;
+  const round=r.roundNum;
+  r.readyTimer=setTimeout(()=>{ if(r.roundNum===round) rematchTimeout(r); },REMATCH_MS);
+  sendRematch(r);
+  maybeStartRematch(r);
+}
+
+// Enough chips for one more game: the table's Maçung value. Waits for the
+// payments of the game that just ended, then reads the saved balance.
+async function enoughChips(r,p){
+  const need=minChips(r);
+  if(!p.userId) return {ok:false,reason:"NO_CHIPS",balance:0,need};
+  try{ await Promise.race([r.settling,new Promise(res=>setTimeout(res,10000))]); }catch{ /* reported by settleRound */ }
+  const read=await readBalance(p.userId);
+  const balance=read.status==="ok"?read.balance:(Number.isInteger(p.balance)?p.balance:null);
+  if(balance===null) return {ok:false,reason:"CHIPS_UNAVAILABLE",need};
+  return balance>=need?{ok:true,balance,need}:{ok:false,reason:"NO_CHIPS",balance,need};
+}
+
+// A player leaves the table between games (time over, or not enough chips).
+// Their page gets "gameEnded" (old and new pages close the room with it).
+function dropFromRematch(r,p,message){
+  r.players=r.players.filter(x=>x!==p);
+  r.pending=r.pending.filter(x=>x!==p);
+  if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
+  r.readyVotes.delete(p.seat);
+  (r.rematchLeft||(r.rematchLeft=[])).push({seat:p.seat,name:p.name});
+  io.to(p.id).emit("gameEnded",{message,rematch:true});
+  io.sockets.sockets.get(p.id)?.leave(r.code);
+  passHost(r);
+  io.to(r.code).emit("playerLeft",{name:p.name});
+  io.to(r.code).emit("roomUpdate",roomInfo(r.code));
+  sendRematch(r);
+}
+
+// Everybody at the table accepted → start now. Nobody else here → alone.
+function maybeStartRematch(r){
+  if(!rematchOpen(r)||r.rematchStarting) return;
+  const total=r.players.length+r.pending.length;
+  if(total<=1){ goAlone(r); return; }
+  if(r.players.every(p=>r.readyVotes.has(p.seat))) startRematch(r);
+}
+function rematchTimeout(r){
+  if(!rematchOpen(r)) return;
+  r.readyTimer=null;
+  r.readyTimer=true; // still between games while the last steps run
+  for(const p of [...r.players]){
+    if(!r.readyVotes.has(p.seat)) dropFromRematch(r,p,"⏱ Koha mbaroi — nuk u bashkove në lojën e re");
+  }
+  r.readyTimer=null;
+  if(rooms[r.code]!==r) return;
+  const total=r.players.length+r.pending.length;
+  if(total===0){ deleteRoom(r); return; }
+  if(total===1){ goAlone(r); return; }
+  r.readyTimer=true;
+  startRematch(r);
+}
+async function startRematch(r){
+  if(r.rematchStarting) return;
+  r.rematchStarting=true;
+  if(r.readyTimer&&r.readyTimer!==true) clearTimeout(r.readyTimer);
+  r.readyTimer=true;
+  // players who joined during the game: the same chips rule
+  for(const q of [...r.pending]){
+    if(q.disconnected) continue;
+    const c=await enoughChips(r,q);
+    if(rooms[r.code]!==r||!r.roundEnded) return;
+    if(!c.ok&&r.pending.includes(q)) dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
+  }
+  r.rematchStarting=false;
+  r.readyTimer=null;
+  if(rooms[r.code]!==r||!r.roundEnded) return;
+  const total=r.players.length+r.pending.length;
+  if(total===0){ deleteRoom(r); return; }
+  if(total===1){ goAlone(r); return; }
+  startNextRound(r.code);
+}
+
+// Only one player is left: the room waits for new players with the same code
+// (they become the host), or the player goes back to the lobby.
+function goAlone(r){
+  if(r.readyTimer&&r.readyTimer!==true) clearTimeout(r.readyTimer);
+  r.readyTimer=null;
+  const p=[...r.players,...r.pending][0];
+  if(!p){ deleteRoom(r); return; }
+  r.players=[p]; r.pending=[];
+  p.hand=[]; p.disconnected=p.disconnected||false;
+  r.started=false; r.roundEnded=false; r.phase="waiting";
+  r.roundNum++;          // money operation ids of the next game stay new
+  r.host=p.seat;
+  r.scores={0:0,1:0,2:0,3:0};
+  r.readyVotes=new Set(); r.rematchLeft=[];
+  r.deck=[]; r.discard=[]; r.playerDiscards={0:[],1:[],2:[],3:[]};
+  r.lastResult=null; r.lastSettled=null; r.dealAt=null;
+  r.surrendered=new Set(); r.drawnSeats=new Set();
+  io.to(r.code).emit("rematchAlone",{code:r.code,seat:p.seat,host:p.seat});
+  io.to(r.code).emit("roomUpdate",roomInfo(r.code));
+  checkAbandoned(r);
+}
+
+function startNextRound(code){
+  const r=rooms[code];
+  if(!r) return;
+  // A37: roundEnded alone says whether a next round may start. It turns false here,
+  // so a second call (timer + last vote) does nothing.
+  if(!r.roundEnded) return;
+  // Players who lost the connection between games and didn't come back
+  // (Pika 02: also those who were waiting for this deal)
+  const gone=[...r.players,...r.pending].filter(p=>p.disconnected);
+  if(gone.length>0){
+    r.players=r.players.filter(p=>!p.disconnected);
+    r.pending=r.pending.filter(p=>!p.disconnected);
+    gone.forEach(p=>{ if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; } io.to(code).emit("playerLeft",{name:p.name}); });
+    passHost(r);
+    if(r.players.length+r.pending.length===0){ deleteRoom(r); return; }
+    if(r.players.length+r.pending.length<2){ goAlone(r); return; }
+  }
+  r.roundEnded=false; // votes closed until next gameFinished
+  if(r.readyTimer&&r.readyTimer!==true) clearTimeout(r.readyTimer);
+  r.readyTimer=null;
+  r.readyVotes=new Set();
+  r.rematchLeft=[];
+  // Merge pending into active
+  if(r.pending.length>0){
+    r.pending.forEach(p=>r.players.push(p));
+    r.pending=[];
+  }
+  // Exactly one rotation per round (startNextRound runs once per round end)
+  r.dealer=nextDealerSeat(r);
+  r.roundNum++;
+  io.to(code).emit("roomUpdate",roomInfo(code));
+  dealRound(code);
 }
 
 io.on("connection",(socket)=>{
@@ -713,6 +902,7 @@ io.on("connection",(socket)=>{
       socket.join(code);
       cb({code,seat,pending:true,token:r.pending[r.pending.length-1].token});
       socket.emit("waitingForRound",{message:"⏳ Duke pritur fundin e raundeve..."});
+      if(rematchOpen(r)) setImmediate(()=>sendRematch(r));
     } else {
       r.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(code);
@@ -898,6 +1088,7 @@ io.on("connection",(socket)=>{
       roundNum:r.roundNum,
     };
     io.to(code).emit("gameFinished",r.lastResult);
+    beginRematch(r);
   });
 
   // A player's connection came back (phone was locked / app in background):
@@ -971,77 +1162,35 @@ io.on("connection",(socket)=>{
       if(r.lastSettled&&r.lastSettled.roundNum===r.roundNum) socket.emit("paymentsSettled",r.lastSettled);
       if(r.readyVotes) socket.emit("readyUpdate",{ready:r.readyVotes.size,total:r.players.length});
     }
+    // Pika 48: the rematch list and the time left (also to the others: back online)
+    if(rematchOpen(r)) sendRematch(r);
     // Someone left for good while nobody was online: the round goes on now
     if(r.afterLeaveName) afterLeave(r,r.afterLeaveName);
   });
 
-  on("newRound",({code})=>{
+  // Pika 48: "Luaj përsëri". Older pages send "newRound" for the same thing.
+  // The answer says why a player can't (not enough chips / balance not read).
+  async function acceptRematch({code},reply){
     const r=rooms[code];
-    if(!r) return;
-    // Only accept votes after the round actually ended (gameFinished)
-    if(!r.roundEnded) return;
-
-    // A33: only a player seated in this room may vote (and so start the 30 s timer);
-    // someone who only knows the code is ignored
+    if(!r||!rematchOpen(r)) return reply({error:"Loja e re nuk pret më përgjigje."});
+    // A33: only a player seated in this room may answer
     const p=r.players.find(x=>x.id===socket.id);
-    if(!p) return;
-    // Initialize vote tracking for this round-end
-    if(!r.readyVotes) r.readyVotes=new Set();
+    if(!p) return reply({error:"Nuk je në këtë tavolinë."});
+    if(r.readyVotes.has(p.seat)) return reply({ok:true});
+    if(r.rematchChecking.has(p.seat)) return reply({busy:true});
+    r.rematchChecking.add(p.seat);
+    const round=r.roundNum;
+    let c;
+    try{ c=await enoughChips(r,p); } finally{ r.rematchChecking?.delete(p.seat); }
+    if(!rematchOpen(r)||r.roundNum!==round||!r.players.includes(p)) return reply({error:"Loja e re nuk pret më përgjigje."});
+    if(!c.ok) return reply({error:c.reason,need:c.need,balance:c.balance??null});
     r.readyVotes.add(p.seat);
-
-    // Tell everyone how many are ready (for UI: "2/3 gati")
-    io.to(code).emit("readyUpdate",{
-      ready:r.readyVotes.size,
-      total:r.players.length,
-    });
-
-    // Start a 30s fallback timer the first time someone votes
-    if(!r.readyTimer){
-      r.readyTimer=setTimeout(()=>{ startNextRound(code); }, 30000);
-    }
-
-    // If everyone has voted, start immediately
-    if(allReady(r)){
-      startNextRound(code);
-    }
-  });
-
-  function startNextRound(code){
-    const r=rooms[code];
-    if(!r) return;
-    // A37: roundEnded alone says whether a next round may start. It turns false here,
-    // so a second call (timer + last vote) does nothing, and the votes of the next
-    // round end are accepted right away (no 3 s blind window).
-    if(!r.roundEnded) return;
-    r.roundEnded=false; // votes closed until next gameFinished
-    // Clear vote state + timer
-    if(r.readyTimer){ clearTimeout(r.readyTimer); r.readyTimer=null; }
-    r.readyVotes=new Set();
-
-    // Players who lost the connection while out of the round and didn't come
-    // back (Pika 02: also those who were waiting for this deal)
-    const gone=[...r.players,...r.pending].filter(p=>p.disconnected);
-    if(gone.length>0){
-      r.players=r.players.filter(p=>!p.disconnected);
-      r.pending=r.pending.filter(p=>!p.disconnected);
-      gone.forEach(p=>io.to(code).emit("playerLeft",{name:p.name}));
-      if(r.players.length+r.pending.length===0){ deleteRoom(r); return; }
-      if(r.players.length+r.pending.length<2){
-        io.to(code).emit("gameEnded",{message:`❌ ${gone[0].name} doli — loja mbaroi`});
-        return;
-      }
-    }
-    // Merge pending into active
-    if(r.pending.length>0){
-      r.pending.forEach(p=>r.players.push(p));
-      r.pending=[];
-    }
-    // Exactly one rotation per round (startNextRound runs once per round end)
-    r.dealer=nextDealerSeat(r);
-    r.roundNum++;
-    io.to(code).emit("roomUpdate",roomInfo(code));
-    dealRound(code);
+    sendRematch(r);
+    reply({ok:true});
+    maybeStartRematch(r);
   }
+  on("newRound",acceptRematch);
+  on("rematchAccept",acceptRematch);
 
   // A6: the player pressed exit / "Lobi" / back. Unlike a dropped connection,
   // this is on purpose: the seat is freed now and the others are told.
@@ -1078,7 +1227,7 @@ io.on("connection",(socket)=>{
       leaver.offlineAt=Date.now();
       // Pika 02: the others are told here too (no countdown: the seat is kept until the next deal)
       io.to(r.code).emit("playerOffline",{name:leaverName});
-      if(r.roundEnded&&r.readyVotes&&r.readyVotes.size>0&&allReady(r)) startNextRound(r.code);
+      sendRematch(r);
       console.log("Disconnected (seat kept):",id);
       checkAbandoned(r);
       return;
@@ -1133,25 +1282,20 @@ io.on("connection",(socket)=>{
       deleteRoom(r);
     } else {
       // The creator left before the start → the next player in turn order (0→3→2→1) can start the game
-      if(!r.started&&leaverSeat===r.host){
-        const seats=new Set(r.players.map(p=>p.seat));
-        let h=(leaverSeat+3)%4;
-        for(let i=0;i<4&&!seats.has(h);i++) h=(h+3)%4;
-        r.host=h;
-      }
+      // Pika 48: also after the start (the role is needed again between games)
+      if(leaverSeat===r.host||!(leaver||pendingLeaver)||![...r.players,...r.pending].some(p=>p.seat===r.host)) passHost(r);
+      if(rematchOpen(r)&&(leaver||pendingLeaver)) r.rematchLeft.push({seat:(leaver||pendingLeaver).seat,name:leaverName});
       io.to(r.code).emit("playerLeft",{name:leaverName});
       io.to(r.code).emit("roomUpdate",roomInfo(r.code));
       // A35 / B6 / A36 / last player / leaver's turn (see afterLeave)
       afterLeave(r,leaverName);
       checkAbandoned(r);
-      // If a vote was in progress and remaining players have all voted, start now
-      if(r.readyVotes&&r.readyVotes.size>0){
-        const activeSeats=new Set(r.players.map(p=>p.seat));
-        r.readyVotes=new Set([...r.readyVotes].filter(s=>activeSeats.has(s)));
-        io.to(r.code).emit("readyUpdate",{ready:r.readyVotes.size,total:r.players.length});
-        if(r.players.length>1 && allReady(r)){
-          startNextRound(r.code);
-        }
+      // Pika 48: the rematch list shows who left; the others may start now
+      if(rematchOpen(r)){
+        const seated=new Set(r.players.map(p=>p.seat));
+        r.readyVotes=new Set([...r.readyVotes].filter(s=>seated.has(s)));
+        sendRematch(r);
+        maybeStartRematch(r);
       }
     }
     console.log(onPurpose?"Left room:":"Disconnected:",id);

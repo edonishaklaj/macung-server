@@ -137,13 +137,17 @@ test("7. one active player and one waiting → the round ends, both play the nex
   close([...ps, q]);
 });
 
-test("8. all active players leave while someone waits → game over for the table, waiting player pays nothing", async () => {
+test("8. all active players leave while someone waits → the waiting player stays alone in the room (Pika 48), pays nothing", async () => {
   const ps = await h.table(2);
   await move(ps);
   const q = await h.join(ps[0].code);
   const bq = h.balanceOf(q), t0 = h.total();
   ps.forEach((p) => p.leave());
-  await until(() => q.saw("gameEnded").length === 1);
+  // Pika 48: alone → may wait for new players with the same code, or go to the lobby
+  await until(() => q.saw("rematchAlone").length === 1);
+  assert.equal(q.room.started, false);
+  assert.deepEqual(q.room.players.map((p) => p.seat), [q.seat]);
+  assert.equal(q.room.host, q.seat);
   await wait(300);
   assert.equal(h.balanceOf(q), bq);
   assert.equal(h.total(), t0);
@@ -208,12 +212,13 @@ test("13. joins during the countdown to the next round → waits, can't vote, de
   await move(ps);
   await win(cur(ps));
   ps[0].s.emit("newRound", { code: ps[0].code });   // countdown running, 1 of 2 ready
-  await until(() => ps[0].saw("readyUpdate").length === 1);
+  await until(() => ps[0].saw("readyUpdate").at(-1)?.data.ready === 1);
   const q = await h.join(ps[0].code);
   assert.equal(q.pending, true);
-  q.s.emit("newRound", { code: q.code });
+  const res = await q.emit("newRound", { code: q.code });
+  assert.ok(res.error, "a waiting player can't answer");
   await wait(200);
-  assert.equal(ps[0].saw("readyUpdate").length, 1, "the waiting player's vote counted");
+  assert.equal(ps[0].saw("readyUpdate").at(-1).data.ready, 1, "the waiting player's vote counted");
   assert.equal(ps[0].state.roundNum, 1);
   await nextRound([...ps, q]);
   close([...ps, q]);

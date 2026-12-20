@@ -42,7 +42,7 @@ const nextSeat = (cur, seats) => { for (let i = 1; i <= 4; i++) { const s = (cur
 
 let h;
 test.before(async () => {
-  h = harness({}, { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
+  h = harness({ REMATCH_MS: "1500" }, { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
   await h.start();
 });
 test.after(() => h.stop());
@@ -229,10 +229,27 @@ async function session(id, rand, budget) {
     played++;
     if (gameOver) break;
 
-    // next round: everyone votes
+    // next round: everyone votes. Pika 48: only who has the table's Maçung
+    // value may play on; the others leave the table when the time is over
     const r0 = ps[0].state.roundNum;
-    ps.forEach((p) => p.s.emit("newRound", { code: p.code }));
-    await until(() => ps.every((p) => p.state.roundNum === r0 + 1 && p.state.phase === "discard" && p.hand.length >= 14));
+    const hands0 = new Map(ps.map((p) => [p, p.saw("yourHand").length]));
+    const can = ps.filter((p) => h.balances[uid(p)] >= T.macung);
+    const answers = await Promise.all(ps.map((p) => p.emit("newRound", { code: p.code })));
+    ps.forEach((p, i) => assert.equal(!!answers[i].ok, can.includes(p), `rematch answer for balance ${h.balances[uid(p)]}`));
+    if (can.length < ps.length) {
+      const out = ps.filter((p) => !can.includes(p));
+      await until(() => out.every((p) => p.saw("gameEnded").length > 0), 6000);
+      ps.filter((p) => !can.includes(p)).forEach((p) => p.s.disconnect());
+      ps = can;
+      if (ps.length < 2) {
+        if (ps.length === 1) await until(() => ps[0].saw("rematchAlone").length === 1, 6000);
+        break;
+      }
+    }
+    // the new hand has arrived (gameUpdate comes before yourHand), so nobody
+    // plays a card of the old hand
+    await until(() => ps.every((p) => p.state.roundNum === r0 + 1 && p.state.phase === "discard" &&
+      p.saw("yourHand").length > hands0.get(p) && p.hand.length === (p.seat === p.state.current ? 15 : 14)), 6000);
   }
   ps.forEach((p) => p.s.disconnect());
   return rows;
