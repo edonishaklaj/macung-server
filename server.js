@@ -17,6 +17,7 @@ const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
 const { attachInvites } = require("./friendInvite");
 const { friendIds } = require("./chips");
+const { attachPlayerSafety, blockPeers } = require("./playerSafety");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -47,10 +48,18 @@ const io = new Server(server, {
 // Env vars në Render: ONESIGNAL_APP_ID + ONESIGNAL_REST_API_KEY
 // B10: sent to account ids checked by the server (userId), never to an email
 // the browser sends: the game logs in to OneSignal with the account id.
-async function sendPush(userIds, title, message, fetchFn=fetch){
+// Pika 49: `from` = the account the message is about; players in a block with
+// it get nothing (and nothing is sent if the blocks can't be checked).
+async function sendPush(userIds, title, message, fetchFn=fetch, from=null){
   if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
-  const targets=[...new Set((userIds||[]).filter(Boolean))];
+  let targets=[...new Set((userIds||[]).filter(Boolean))];
   if(targets.length===0) return;
+  if(from){
+    const peers=await blockPeers(from,fetchFn);
+    if(!peers) return;
+    targets=targets.filter(id=>!peers.has(id));
+    if(targets.length===0) return;
+  }
   try{
     await fetchFn("https://api.onesignal.com/notifications",{
       method:"POST",
@@ -709,7 +718,7 @@ io.on("connection",(socket)=>{
     const seat=[0,1,2,3].find(s=>!taken.includes(s));
 
     // Notify existing players (push shows only if they're away from the tab)
-    sendPush(r.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`);
+    sendPush(r.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`,fetch,userId);
 
     if(r.started){
       r.pending.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
@@ -735,7 +744,7 @@ io.on("connection",(socket)=>{
       const taken=open.players.map(p=>p.seat);
       const seat=[0,1,2,3].find(s=>!taken.includes(s));
       // Notify existing players
-      sendPush(open.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`);
+      sendPush(open.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`,fetch,userId);
       open.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(open.code);
       cb({code:open.code,seat,pending:false,token:open.players[open.players.length-1].token});
@@ -774,6 +783,9 @@ io.on("connection",(socket)=>{
       io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,...content});
     reply(true);
   });
+
+  // Pika 49: block or report a seated player (resolved by the server).
+  attachPlayerSafety(on,socket,rooms);
 
   on("startGame",({code})=>{
     const r=rooms[code];
