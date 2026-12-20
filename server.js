@@ -4,7 +4,8 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory } = require("./chips");
+const { buildGameRecord } = require("./gameHistory");
 const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
 const { cleanInput, EventLimiter } = require("./input");
@@ -169,6 +170,7 @@ function newRoom(tableId){
     surrenderPot:0,         // fees paid this round, go to the round winner
     surrenderDebits:{},     // seat → promise of the fee really taken from the account
     surrenderUsers:{},      // seat → account of who surrendered (stats if they leave)
+    surrenderNames:{},      // seat → name of who surrendered (history if they leave)
   };
 }
 
@@ -355,6 +357,7 @@ function dealRound(code){
   r.surrenderPot=0;
   r.surrenderDebits={};
   r.surrenderUsers={};
+  r.surrenderNames={};
   r.leavers=[];   // B6: left this round without surrendering → still pay at the end
   r.players.forEach(p=>{p.hand=[];});
 
@@ -377,7 +380,10 @@ function dealRound(code){
 // Pays the round: every active loser pays val, surrendered players already paid
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
 // leaverVal: what a player who left mid-round pays (default: the same val).
-function settleRound(r, winnerSeat, val, leaverVal=val){
+// info (Pika 53, history only): {type:"macung"|"kent", winnerHand} — nothing
+// here depends on it; without it the round was won because the others
+// surrendered or left.
+function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
   // Korrigjimi 01: a round is paid, counted and recorded once. A second call
   // is reported and stops here (returns null: the caller sends no result).
   if(!beginSettlement(r,()=>report("CRITICAL","chips.double","round settled twice — second one stopped",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat}))) return null;
@@ -405,12 +411,12 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   const winner=r.players.find(x=>x.seat===winnerSeat);
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:r.surrendered.has(x.seat)?"surrender":"loss"});
     if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve({status:"skipped",debited:0}));
     else taken.push(chargeAccount(x, val, opId(r,r.roundNum,"l",x.seat)));
   });
   leavers.forEach(x=>{
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:"left"});
     taken.push(chargeAccount(x, leaverVal, opId(r,r.roundNum,"x",x.seat)));
   });
   // A36: a player who surrendered and then left the room already paid the fee;
@@ -419,11 +425,16 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     if(seat===winnerSeat||!r.surrendered.has(seat)||r.players.some(p=>p.seat===seat)) return;
     // Pika 06: their loss is still saved in their stats (once); the seat is
     // left out of the amounts on screen (someone else may sit there now)
-    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null});
+    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null,name:r.surrenderNames?.[seat],outcome:"surrender"});
     taken.push(r.surrenderDebits[seat]);
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
+  // Pika 53: what the history needs, taken now (players may leave before the money is confirmed)
+  const table=TABLES.find(t=>t.id===r.tableId)||TABLES[0];
+  const hist={gameId:`${r.uid}-${roundNum}`,tableId:table.id,fees:{surrender:table.surrender,kent:table.kent,macung:table.macung},
+    startedAt:r.dealAt||null,endedAt:Date.now(),winType:info.type||"surrender",winnerSeat,winnerHand:info.winnerHand||[],
+    winnerName:winner?.name,winnerUser:winner?.userId||null};
   Promise.all(taken).then(async results=>{
     // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
     // (surely not taken) or is unknown (may be taken) is reported for a check;
@@ -452,6 +463,12 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     };
     if(winner?.userId) stat(winner.userId, true, won, winnerSeat);
     loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i], x.seat); });
+    // Pika 53: the same confirmed amounts go to each player's history (once per round)
+    const record=buildGameRecord({...hist,participants:[
+      {seat:winnerSeat,name:hist.winnerName,userId:hist.winnerUser,outcome:"win",delta:won},
+      ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
+    ]});
+    if(record) recordGameHistory(record);
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -859,6 +876,8 @@ io.on("connection",(socket)=>{
     r.scores[p.seat]+=table.surrender;
     r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender, opId(r,r.roundNum,"s",p.seat));
     r.surrenderUsers[p.seat]=p.userId||null;
+    if(!r.surrenderNames) r.surrenderNames={};
+    r.surrenderNames[p.seat]=p.name;
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }
@@ -890,7 +909,7 @@ io.on("connection",(socket)=>{
     const n=r.players.length;
     const shown=Array.isArray(localHand)&&localHand.length>0?hand.slice(0,localHand.length):p.hand;
     // Round is over → votes for next round are now allowed (settleRound sets roundEnded)
-    const payments=settleRound(r, p.seat, val);
+    const payments=settleRound(r, p.seat, val, val, {type:kind, winnerHand:shown});
     if(!payments) return; // Korrigjimi 01: this round was already settled
     r.lastResult={
       type:kind,winner:p.seat,val,

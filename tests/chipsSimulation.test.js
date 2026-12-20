@@ -41,8 +41,9 @@ const pick = (rand, a) => a[Math.floor(rand() * a.length)];
 const nextSeat = (cur, seats) => { for (let i = 1; i <= 4; i++) { const s = (cur + 4 - i) % 4; if (seats.has(s)) return s; } return cur; };
 
 let h;
+const seenGames = new Set();
 test.before(async () => {
-  h = harness({}, { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
+  h = harness({ GAME_HISTORY: "1" }, { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
   await h.start();
 });
 test.after(() => h.stop());
@@ -189,6 +190,31 @@ async function session(id, rand, budget) {
       assert.equal(r[0].body.p_won, e.won);
       assert.equal(r[0].body.p_amount, e.amt, "stats amount = chips that really moved");
     }
+
+    // Pika 53: the round is in each account's history once, with the same real amounts
+    const histCalls = () => h.rpc.slice(rpcFrom).filter((x) => x.fn === "macung_record_game" && x.body.p_rows.some((row) => mine.has(row.user_id)));
+    await until(() => histCalls().length >= 1, 3000).catch(() => {});
+    const hc = histCalls();
+    assert.equal(hc.length, 1, `history saved once (round ${roundNum}, ${kind})`);
+    const hb = hc[0].body;
+    assert.ok(!seenGames.has(hb.p_game_id), "every round has its own game id (rematch = new game)");
+    seenGames.add(hb.p_game_id);
+    assert.equal(hb.p_table_id, tableId);
+    assert.equal(hb.p_win_type, kind);
+    assert.equal(hb.p_player_count, all.length, "everyone dealt into the round is counted");
+    assert.equal(hb.p_rows.length, expected.length, "one history row per account");
+    for (const e of expected) {
+      const row = hb.p_rows.find((x) => x.user_id === e.u);
+      assert.ok(row, "account has a history row");
+      assert.equal(row.chips_delta, e.won ? e.amt : 0 - e.amt || 0, "history chips = balance change");
+      const p = all.find((q) => uid(q) === e.u);
+      const exp = e.won ? "win" : surrLeft.includes(p) || surrendered.includes(p) ? "surrender" : leavers.includes(p) ? "left" : "loss";
+      assert.equal(row.outcome, exp, "history outcome");
+    }
+    assert.equal(hb.p_details.participants.reduce((a, x) => a + x.delta, 0), 0, "history amounts add up (no chips from nothing)");
+    if (kind === "surrender") assert.equal(hb.p_details.winning_cards.length, 0);
+    else assert.equal(hb.p_details.winning_cards.length, 15, "winner's shown cards");
+    assert.ok(hb.p_details.participants.every((x) => !("userId" in x) && !("user_id" in x)), "no account ids of others in details");
 
     // what the screens were told
     if (!gameOver) {
