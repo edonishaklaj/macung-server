@@ -82,6 +82,9 @@ function harness(env, { nodeArgs = [] } = {}) {
       } else if (base === "apply_online_chips") {
         h.balances[b.p_user] = Math.max(0, (h.balances[b.p_user] || 0) + b.p_delta);
         out = once ? { balance: h.balances[b.p_user] } : h.balances[b.p_user];
+      } else if (base === "macung_server_safety") {
+        // Pika 49: like the SQL function (h.safety can change the answer)
+        out = h.safety ? h.safety(b) : b.p_action === "block" ? "block" : "reported";
       } else out = once ? { recorded: true } : true;
       if (once) h.ops[b.p_op] = typeof out === "object" ? out : { value: out };
     }
