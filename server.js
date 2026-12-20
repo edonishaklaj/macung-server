@@ -4,7 +4,8 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound } = require("./chips");
+const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory } = require("./chips");
+const { buildGameRecord } = require("./gameHistory");
 const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
 const { cleanInput, EventLimiter } = require("./input");
@@ -17,6 +18,7 @@ const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
 const { attachInvites } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
+const { attachPlayerSafety, blockPeers } = require("./playerSafety");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -47,10 +49,18 @@ const io = new Server(server, {
 // Env vars në Render: ONESIGNAL_APP_ID + ONESIGNAL_REST_API_KEY
 // B10: sent to account ids checked by the server (userId), never to an email
 // the browser sends: the game logs in to OneSignal with the account id.
-async function sendPush(userIds, title, message, fetchFn=fetch){
+// Pika 49: `from` = the account the message is about; players in a block with
+// it get nothing (and nothing is sent if the blocks can't be checked).
+async function sendPush(userIds, title, message, fetchFn=fetch, from=null){
   if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
-  const targets=[...new Set((userIds||[]).filter(Boolean))];
+  let targets=[...new Set((userIds||[]).filter(Boolean))];
   if(targets.length===0) return;
+  if(from){
+    const peers=await blockPeers(from,fetchFn);
+    if(!peers) return;
+    targets=targets.filter(id=>!peers.has(id));
+    if(targets.length===0) return;
+  }
   try{
     await fetchFn("https://api.onesignal.com/notifications",{
       method:"POST",
@@ -75,6 +85,9 @@ const rooms = {};
 // B8: too many wrong room codes from one address → wait a while
 const joinLimiter=new JoinLimiter();
 const MAX_WRONG_CODES_PER_SOCKET=5;
+// Emoji players may send at an online table (the client offers the same list).
+const REACTION_EMOJIS=["😂","😍","😡","😢","😎","👏","🔥","🤣","😮","👍","❤️","🤦"];
+const REACTION_COOLDOWN_MS=2000;
 setInterval(()=>joinLimiter.sweep(),10*60*1000).unref();
 
 // B5: one account = one seat per room (two tabs would show two hands and
@@ -166,6 +179,7 @@ function newRoom(tableId){
     surrenderPot:0,         // fees paid this round, go to the round winner
     surrenderDebits:{},     // seat → promise of the fee really taken from the account
     surrenderUsers:{},      // seat → account of who surrendered (stats if they leave)
+    surrenderNames:{},      // seat → name of who surrendered (history if they leave)
   };
 }
 
@@ -352,6 +366,7 @@ function dealRound(code){
   r.surrenderPot=0;
   r.surrenderDebits={};
   r.surrenderUsers={};
+  r.surrenderNames={};
   r.leavers=[];   // B6: left this round without surrendering → still pay at the end
   r.players.forEach(p=>{p.hand=[];});
 
@@ -374,7 +389,10 @@ function dealRound(code){
 // Pays the round: every active loser pays val, surrendered players already paid
 // their fee (surrenderPot). The winner collects both. Returns {seat: +/-chips}.
 // leaverVal: what a player who left mid-round pays (default: the same val).
-function settleRound(r, winnerSeat, val, leaverVal=val){
+// info (Pika 53, history only): {type:"macung"|"kent", winnerHand} — nothing
+// here depends on it; without it the round was won because the others
+// surrendered or left.
+function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
   // Korrigjimi 01: a round is paid, counted and recorded once. A second call
   // is reported and stops here (returns null: the caller sends no result).
   if(!beginSettlement(r,()=>report("CRITICAL","chips.double","round settled twice — second one stopped",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat}))) return null;
@@ -402,12 +420,12 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
   const winner=r.players.find(x=>x.seat===winnerSeat);
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:r.surrendered.has(x.seat)?"surrender":"loss"});
     if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve({status:"skipped",debited:0}));
     else taken.push(chargeAccount(x, val, opId(r,r.roundNum,"l",x.seat)));
   });
   leavers.forEach(x=>{
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId});
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:"left"});
     taken.push(chargeAccount(x, leaverVal, opId(r,r.roundNum,"x",x.seat)));
   });
   // A36: a player who surrendered and then left the room already paid the fee;
@@ -416,11 +434,16 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     if(seat===winnerSeat||!r.surrendered.has(seat)||r.players.some(p=>p.seat===seat)) return;
     // Pika 06: their loss is still saved in their stats (once); the seat is
     // left out of the amounts on screen (someone else may sit there now)
-    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null});
+    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null,name:r.surrenderNames?.[seat],outcome:"surrender"});
     taken.push(r.surrenderDebits[seat]);
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
+  // Pika 53: what the history needs, taken now (players may leave before the money is confirmed)
+  const table=TABLES.find(t=>t.id===r.tableId)||TABLES[0];
+  const hist={gameId:`${r.uid}-${roundNum}`,tableId:table.id,fees:{surrender:table.surrender,kent:table.kent,macung:table.macung},
+    startedAt:r.dealAt||null,endedAt:Date.now(),winType:info.type||"surrender",winnerSeat,winnerHand:info.winnerHand||[],
+    winnerName:winner?.name,winnerUser:winner?.userId||null};
   // Pika 48: a rematch reads the balances only after this round is paid
   r.settling=Promise.all(taken).then(async results=>{
     // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
@@ -450,6 +473,12 @@ function settleRound(r, winnerSeat, val, leaverVal=val){
     };
     if(winner?.userId) stat(winner.userId, true, won, winnerSeat);
     loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i], x.seat); });
+    // Pika 53: the same confirmed amounts go to each player's history (once per round)
+    const record=buildGameRecord({...hist,participants:[
+      {seat:winnerSeat,name:hist.winnerName,userId:hist.winnerUser,outcome:"win",delta:won},
+      ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
+    ]});
+    if(record) recordGameHistory(record);
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -895,7 +924,7 @@ io.on("connection",(socket)=>{
     const seat=[0,1,2,3].find(s=>!taken.includes(s));
 
     // Notify existing players (push shows only if they're away from the tab)
-    sendPush(r.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`);
+    sendPush(r.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${code}!`,fetch,userId);
 
     if(r.started){
       r.pending.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
@@ -922,7 +951,7 @@ io.on("connection",(socket)=>{
       const taken=open.players.map(p=>p.seat);
       const seat=[0,1,2,3].find(s=>!taken.includes(s));
       // Notify existing players
-      sendPush(open.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`);
+      sendPush(open.players.map(p=>p.userId),"Maçung 🃏",`${playerName} hyri në dhomën ${open.code}!`,fetch,userId);
       open.players.push({id:socket.id,token:crypto.randomUUID(),name:playerName,seat,hand:[],userId});
       socket.join(open.code);
       cb({code:open.code,seat,pending:false,token:open.players[open.players.length-1].token});
@@ -939,25 +968,31 @@ io.on("connection",(socket)=>{
   });
 
   // Short-lived reactions only. Seat and recipients come from this room.
+  // One reaction every 2 seconds per player (kept on the seat, so a reconnect
+  // does not skip the pause) and per connection.
   let nextReaction = 0;
   on("reaction", ({code,roundNum,emoji,phrase},reply)=>{
     // Send only known phrase IDs; emoji and phrases share the cooldown.
     const quick=phrase!==undefined;
     const allowed=quick
       ? emoji===undefined && ["hello","goodLuck","wellPlayed","thanks"].includes(phrase)
-      : ["👍","👏","😂","😮","❤️","🤝"].includes(emoji);
+      : REACTION_EMOJIS.includes(emoji);
     const r=rooms[code];
+    const now=Date.now();
     if(!r?.started || r.roundEnded || r.roundNum!==roundNum ||
-       !allowed || Date.now()<nextReaction)
+       !allowed || now<nextReaction)
       return reply(false);
     const sender=r.players.find(p=>p.id===socket.id && !p.disconnected);
-    if(!sender?.userId || r.surrendered.has(sender.seat)) return reply(false);
-    nextReaction=Date.now()+2500;
+    if(!sender?.userId || r.surrendered.has(sender.seat) || now<(sender.nextReaction||0)) return reply(false);
+    nextReaction=sender.nextReaction=now+REACTION_COOLDOWN_MS;
     const content=quick ? {phrase} : {emoji};
     for(const player of r.players) if(!player.disconnected)
       io.to(player.id).volatile.emit("reaction",{seat:sender.seat,roundNum,...content});
     reply(true);
   });
+
+  // Pika 49: block or report a seated player (resolved by the server).
+  attachPlayerSafety(on,socket,rooms);
 
   on("startGame",({code})=>{
     const r=rooms[code];
@@ -1043,6 +1078,8 @@ io.on("connection",(socket)=>{
     r.scores[p.seat]+=table.surrender;
     r.surrenderDebits[p.seat]=chargeAccount(p, table.surrender, opId(r,r.roundNum,"s",p.seat));
     r.surrenderUsers[p.seat]=p.userId||null;
+    if(!r.surrenderNames) r.surrenderNames={};
+    r.surrenderNames[p.seat]=p.name;
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }
@@ -1074,7 +1111,7 @@ io.on("connection",(socket)=>{
     const n=r.players.length;
     const shown=Array.isArray(localHand)&&localHand.length>0?hand.slice(0,localHand.length):p.hand;
     // Round is over → votes for next round are now allowed (settleRound sets roundEnded)
-    const payments=settleRound(r, p.seat, val);
+    const payments=settleRound(r, p.seat, val, val, {type:kind, winnerHand:shown});
     if(!payments) return; // Korrigjimi 01: this round was already settled
     r.lastResult={
       type:kind,winner:p.seat,val,

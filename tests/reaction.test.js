@@ -37,3 +37,25 @@ test("fixed phrases share the emoji cooldown, custom text is never relayed",asyn
   assert.equal(await send({emoji:"👍"}),false);
   assert.deepEqual(h.rpc,[]);
 });
+
+test("all 12 table emoji are accepted, one per player every 2 seconds",async t=>{
+  const h=harness({DEAL_STEP_MS:"0",DEAL_TAIL_MS:"0"});
+  await h.start();
+  t.after(()=>h.stop());
+  const [a,b]=await h.table(2);
+  const send=(p,emoji)=>p.s.timeout(3000).emitWithAck("reaction",{code:a.code,roundNum:a.state.roundNum,emoji});
+  assert.equal(await send(a,"🤝"),false); // removed from the list
+  assert.equal(await send(a,"🔥"),true);
+  assert.equal(await send(a,"🤦"),false); // inside the 2-second pause
+  assert.equal(await send(b,"❤️"),true);  // the pause is per player
+  await new Promise(r=>setTimeout(r,2050));
+  assert.equal(await send(a,"🤦"),true);
+  await until(()=>b.saw("reaction").length===3);
+  assert.deepEqual(b.saw("reaction").map(e=>e.data.emoji),["🔥","❤️","🤦"]);
+  assert.deepEqual(a.saw("reaction").map(e=>[e.data.seat,e.data.emoji]),[[0,"🔥"],[b.seat,"❤️"],[0,"🤦"]]);
+  for(const emoji of ["😂","😍","😡","😢","😎","👏","🤣","😮","👍"]){
+    await new Promise(r=>setTimeout(r,2010));
+    assert.equal(await send(a,emoji),true,emoji);
+  }
+  assert.deepEqual(h.rpc,[]);
+});

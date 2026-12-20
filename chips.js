@@ -173,7 +173,39 @@ async function recordOnlineRound(userId, won, amount, fetchFn = fetch, op) {
   return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound", op)).status;
 }
 
-module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound };
+// Pika 53: saves one finished round in the players' history (only with
+// GAME_HISTORY=1, after the migration 20261220120000_game_history.sql is
+// applied). The database keeps each (game, account) once, so a repeat is
+// harmless and every unclear answer may be tried again.
+const HISTORY = process.env.GAME_HISTORY === "1";
+async function recordGameHistory(body, fetchFn = fetch) {
+  if (!HISTORY || !SERVICE_KEY || !body) return "skipped";
+  for (let attempt = 0; ; attempt++) {
+    let status;
+    try {
+      const res = await fetchFn(`${SUPABASE_URL}/rest/v1/rpc/macung_record_game`, {
+        method: "POST",
+        headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (res.ok) return "ok";
+      status = res.status;
+      // refused (4xx, except "too many") → trying again changes nothing
+      if (status !== 429 && status !== 408 && status < 500) {
+        report("ERROR", "history.save", "game history refused", { status, game: body.p_game_id });
+        return "failed";
+      }
+    } catch (e) { status = e?.cause?.code || e?.code || e?.name || "network"; }
+    if (attempt >= RETRY_DELAYS.length) {
+      report("ERROR", "history.save", "game history not confirmed", { status, game: body.p_game_id });
+      return "unknown";
+    }
+    await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
+  }
+}
+
+module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory };
 
 // Use the caller's JWT for the scoped friends RPC, never the server key as
 // the bearer. No profile response or credential is logged.
