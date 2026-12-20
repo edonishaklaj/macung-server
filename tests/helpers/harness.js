@@ -92,6 +92,11 @@ function harness(env, { nodeArgs = [] } = {}) {
       } else if (base === "macung_server_safety") {
         // Pika 49: like the SQL function (h.safety can change the answer)
         out = h.safety ? h.safety(b) : b.p_action === "block" ? "block" : "reported";
+      } else if (base === "macung_server_public_profile") {
+        // Pika 59: like the SQL function: public fields only, [] for a blocked pair
+        out = h.profile ? h.profile(b) : [{ name: "DB", icon: null, wins: 63, losses: 37, macung_wins: 5, kent_wins: 58, surrenders: 9, friendship: "none" }];
+      } else if (base === "macung_server_friend") {
+        out = h.friend ? h.friend(b) : "sent";
       } else out = once ? { recorded: true } : true;
       if (once) h.ops[b.p_op] = typeof out === "object" ? out : { value: out };
     }
