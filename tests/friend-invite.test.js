@@ -47,5 +47,6 @@ test("real sockets: an invitation sends no hand, token or auto-join",async t=>{
   assert.equal(sent,true);
   assert.deepEqual(await notice,{name:"A",code,tableId:3});
   assert.equal(host.room.players.length,1);
-  assert.deepEqual(h.rpc,[]);
+  // Pika 92: opening the page may ask who wants «… sapo hyri online»; the invite itself calls nothing
+  assert.deepEqual(h.rpc.filter(c=>c.fn!=="macung_push_online"),[]);
 });

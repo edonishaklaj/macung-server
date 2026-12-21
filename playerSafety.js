@@ -128,4 +128,4 @@ function attachPublicProfile(on, socket, rooms, fetchFn = fetch) {
   });
 }
 
-module.exports = {attachPlayerSafety, attachPublicProfile, blockPeers, REPORT_REASONS};
+module.exports = {attachPlayerSafety, attachPublicProfile, blockPeers, REPORT_REASONS, rpc};
