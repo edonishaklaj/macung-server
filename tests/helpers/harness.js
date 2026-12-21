@@ -44,6 +44,7 @@ function harness(env, { nodeArgs = [] } = {}) {
         const id = new URL(req.url, "http://x").searchParams.get("id").replace(/^eq\./, "");
         h.balanceReads = (h.balanceReads || 0) + 1;
         if (h.balanceDown) return send.fail(h.balanceDown);
+        if (h.balanceFail && h.balanceFail === id) return send.fail(503);   // one account's read fails
         return send(id in h.balances ? [{ balance: h.balances[id] }] : []);
       }
       const b = body ? JSON.parse(body) : {};

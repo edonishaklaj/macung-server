@@ -768,13 +768,24 @@ async function startRematch(r){
   r.rematchStarting=true;
   if(r.readyTimer&&r.readyTimer!==true) clearTimeout(r.readyTimer);
   r.readyTimer=true;
-  // players who joined during the game: the same chips rule
-  for(const q of [...r.pending]){
-    if(q.disconnected) continue;
-    const c=await enoughChips(r,q);
-    if(rooms[r.code]!==r||!r.roundEnded) return;
-    if(!c.ok&&r.pending.includes(q)) dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
-  }
+  // Pika 5 (korrigjim): right before the deal, EVERYBODY who would get cards
+  // (r.players and r.pending) is checked again — a balance can fall after
+  // the player accepted (chips spent elsewhere). Not enough or not verified
+  // → no cards: that player leaves the table. Fewer than two left → no game.
+  // r.rematchStarting stays true meanwhile, so a late accept or the timer
+  // can't start (or pay) a second round; startNextRound runs once.
+  const round=r.roundNum;
+  // (also players away right now: one who comes back during the check is
+  // still checked; startNextRound drops those still away)
+  const seated=[...r.players,...r.pending];
+  const checks=await Promise.all(seated.map(q=>
+    enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"}))));
+  if(rooms[r.code]!==r||!r.roundEnded||r.roundNum!==round){ r.rematchStarting=false; return; }
+  seated.forEach((q,i)=>{
+    const c=checks[i];
+    if(c.ok||!(r.players.includes(q)||r.pending.includes(q))) return;
+    dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
+  });
   r.rematchStarting=false;
   r.readyTimer=null;
   if(rooms[r.code]!==r||!r.roundEnded) return;
