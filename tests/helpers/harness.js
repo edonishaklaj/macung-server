@@ -82,7 +82,9 @@ function harness(env, { nodeArgs = [] } = {}) {
     if (once && h.ops[b.p_op]) { out = { ...h.ops[b.p_op], replayed: true }; h.rpc.push({ fn: base, body: b, replayed: true }); }
     else {
       h.rpc.push({ fn: base, body: b, ...(how.after || how.drop ? { lost: true } : {}) });
-      if (base === "debit_online_chips") {
+      if (h.answers && base in h.answers) {
+        out = h.answers[base](b);   // a test's own answer for one function
+      } else if (base === "debit_online_chips") {
         const d = Math.max(0, Math.min(h.balances[b.p_user] || 0, b.p_amount));
         h.balances[b.p_user] -= d;
         out = { debited: d, balance: h.balances[b.p_user] };

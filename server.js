@@ -19,7 +19,7 @@ const { attachFriends } = require("./friendPresence");
 const { attachInvites, attachFriendPush } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
-const { createPush } = require("./pushNotify");
+const { createPush, createOneSignal } = require("./pushNotify");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -52,39 +52,22 @@ const io = new Server(server, {
 // the browser sends: the game logs in to OneSignal with the account id.
 // Pika 49: `from` = the account the message is about; players in a block with
 // it get nothing (and nothing is sent if the blocks can't be checked).
-async function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
-  if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
-  let targets=[...new Set((userIds||[]).filter(Boolean))];
-  if(targets.length===0) return;
-  if(from){
-    const peers=await blockPeers(from,fetchFn);
-    if(!peers) return;
-    targets=targets.filter(id=>!peers.has(id));
-    if(targets.length===0) return;
-  }
-  try{
-    await fetchFn("https://api.onesignal.com/notifications",{
-      method:"POST",
-      headers:{
-        "Content-Type":"application/json",
-        "Authorization":`Basic ${process.env.ONESIGNAL_REST_API_KEY}`
-      },
-      body:JSON.stringify({
-        app_id:process.env.ONESIGNAL_APP_ID,
-        include_aliases:{external_id:targets},
-        target_channel:"push",
-        headings:{en:title},
-        contents:{en:message},
-        url
-      })
-    });
-  }catch(e){ console.log("Push error:",e.message); report("WARNING","push","push notification failed",{reason:e.message}); }
+// The OneSignal answer is checked (pushNotify.createOneSignal): a push
+// counts as sent only when OneSignal accepted it for a recipient.
+const oneSignal=createOneSignal({
+  appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
+  blockPeers, report:(...a)=>report(...a),
+});
+function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
+  return createOneSignal({appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
+    fetchFn, blockPeers, report:(...a)=>report(...a)}).send(userIds,title,message,from,url);
 }
 
 // Pika 92: friend events, rewards and the daily bonus (see pushNotify.js)
 const push=createPush({
   rpc:(name,body)=>serverRpc(name,body,fetch),
-  send:(ids,title,message,from,url)=>sendPush(ids,title,message,fetch,from,url),
+  send:(ids,title,message,from,url)=>oneSignal.send(ids,title,message,from,url),
+  enabled:oneSignal.enabled,
 });
 const dailyPush=setInterval(()=>push.dailyTick().catch(()=>{}),15*60000);
 if(dailyPush.unref) dailyPush.unref();
