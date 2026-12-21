@@ -43,9 +43,13 @@ function harness(env, { nodeArgs = [] } = {}) {
       if (req.url.startsWith("/rest/v1/profiles?")) {
         const id = new URL(req.url, "http://x").searchParams.get("id").replace(/^eq\./, "");
         h.balanceReads = (h.balanceReads || 0) + 1;
-        if (h.balanceDown) return send.fail(h.balanceDown);
-        if (h.balanceFail && h.balanceFail === id) return send.fail(503);   // one account's read fails
-        return send(id in h.balances ? [{ balance: h.balances[id] }] : []);
+        // h.balanceDelay = a slow database (ms); the value is read when it answers
+        const answer = () => {
+          if (h.balanceDown) return send.fail(h.balanceDown);
+          if (h.balanceFail && h.balanceFail === id) return send.fail(503);   // one account's read fails
+          return send(id in h.balances ? [{ balance: h.balances[id] }] : []);
+        };
+        return h.balanceDelay ? setTimeout(answer, h.balanceDelay) : answer();
       }
       const b = body ? JSON.parse(body) : {};
       const fn = req.url.split("/").pop();

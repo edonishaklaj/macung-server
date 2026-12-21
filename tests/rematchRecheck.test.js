@@ -12,7 +12,7 @@ const h = harness({ REMATCH_MS: String(MS), RECONNECT_GRACE_MS: "5000" },
   { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
 test.before(() => h.start());
 test.after(() => h.stop());
-test.afterEach(() => { h.balanceDown = null; h.hook = null; h.sockets.forEach((s) => s.close()); });
+test.afterEach(() => { h.balanceDown = null; h.balanceDelay = 0; h.hook = null; h.sockets.forEach((s) => s.close()); });
 
 const last = (p, ev) => p.saw(ev).at(-1)?.data;
 const idOf = (p) => h.ids["t-" + p.name];
@@ -121,4 +121,52 @@ test("databaza dështon për një lojtar → vetëm ai pa karta, të tjerët lua
   assert.equal(ended(A), 1);
   assert.match(last(A, "gameEnded").message, /nuk u verifikua/);
   h.balanceFail = null;
+});
+
+// Kontrolli i pavarur 2: një lojtar hyn (r.pending) GJATË verifikimit
+// (databaza me vonesë 300 ms) — verifikohet para shpërndarjes.
+// skip: balance reads that come before the start check (e.g. the accept check)
+async function joinDuringCheck(code, balance, skip = 0) {
+  const before = (h.balanceReads || 0) + skip;
+  await until(() => (h.balanceReads || 0) > before, 5000);   // the start check is running
+  const q = await h.join(code);
+  h.balances[idOf(q)] = balance;                              // read after the delay
+  return q;
+}
+
+test("pranim normal: hyn gjatë kontrollit me bilanc 50 → pa karta; të tjerët luajnë", async () => {
+  const [A, B] = await round1(2);
+  await accept([A]);
+  h.balanceDelay = 300;
+  const go = accept([B]);
+  const q = await joinDuringCheck(A.code, 50, 1);   // 1 = B's accept check
+  await go;
+  await dealtTo([A, B], 2);
+  await until(() => ended(q) === 1, 3000);
+  assert.match(last(q, "gameEnded").message, /Nuk ke chips/);
+  assert.equal(q.hand.length, 0, "q nuk merr karta");
+  assert.equal(A.state.players.length, 2);
+});
+
+test("pranim normal: hyn gjatë kontrollit me bilanc të mjaftueshëm → verifikohet dhe luan", async () => {
+  const [A, B] = await round1(2);
+  await accept([A]);
+  h.balanceDelay = 300;
+  const go = accept([B]);
+  const q = await joinDuringCheck(A.code, 10000, 1);
+  await go;
+  await dealtTo([A, B, q], 2);
+  assert.equal(ended(q), 0);
+  assert.equal(A.state.players.length, 3);
+});
+
+test("koha mbaron: hyn gjatë kontrollit me bilanc 50 → pa karta; të tjerët luajnë", async () => {
+  const [A, B, C] = await round1(3);
+  await accept([A, B]);                    // C nuk përgjigjet
+  h.balanceDelay = 300;
+  const q = await joinDuringCheck(A.code, 50);
+  await dealtTo([A, B], 2);
+  await until(() => ended(q) === 1 && ended(C) === 1, 3000);
+  assert.equal(q.hand.length, 0, "q nuk merr karta");
+  assert.equal(A.state.players.length, 2);
 });

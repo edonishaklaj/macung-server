@@ -777,15 +777,25 @@ async function startRematch(r){
   const round=r.roundNum;
   // (also players away right now: one who comes back during the check is
   // still checked; startNextRound drops those still away)
-  const seated=[...r.players,...r.pending];
-  const checks=await Promise.all(seated.map(q=>
-    enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"}))));
-  if(rooms[r.code]!==r||!r.roundEnded||r.roundNum!==round){ r.rematchStarting=false; return; }
-  seated.forEach((q,i)=>{
-    const c=checks[i];
-    if(c.ok||!(r.players.includes(q)||r.pending.includes(q))) return;
-    dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
-  });
+  // Players may join (r.pending) while the database answers: the check runs
+  // again for every newcomer until all participants are verified, and the
+  // deal follows synchronously right after the last check (no await in
+  // between), so nobody unverified gets cards. A table has at most 4 seats,
+  // so this ends.
+  const verified=new Set();
+  for(;;){
+    const seated=[...r.players,...r.pending].filter(q=>!verified.has(q));
+    if(seated.length===0) break;
+    const checks=await Promise.all(seated.map(q=>
+      enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"}))));
+    if(rooms[r.code]!==r||!r.roundEnded||r.roundNum!==round){ r.rematchStarting=false; return; }
+    seated.forEach((q,i)=>{
+      const c=checks[i];
+      verified.add(q);
+      if(c.ok||!(r.players.includes(q)||r.pending.includes(q))) return;
+      dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
+    });
+  }
   r.rematchStarting=false;
   r.readyTimer=null;
   if(rooms[r.code]!==r||!r.roundEnded) return;
