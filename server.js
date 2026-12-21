@@ -710,13 +710,18 @@ function beginRematch(r){
 
 // Enough chips for one more game: the table's Maçung value. Waits for the
 // payments of the game that just ended, then reads the saved balance.
+// Pika 5 (korrigjim, miratuar): only a balance read NOW decides. The balance
+// kept in memory may be old (chips spent elsewhere after the last
+// confirmation), so a failed read never starts a game: "CHIPS_UNAVAILABLE"
+// and the player tries again.
 async function enoughChips(r,p){
   const need=minChips(r);
   if(!p.userId) return {ok:false,reason:"NO_CHIPS",balance:0,need};
   try{ await Promise.race([r.settling,new Promise(res=>setTimeout(res,10000))]); }catch{ /* reported by settleRound */ }
   const read=await readBalance(p.userId);
-  const balance=read.status==="ok"?read.balance:(Number.isInteger(p.balance)?p.balance:null);
-  if(balance===null) return {ok:false,reason:"CHIPS_UNAVAILABLE",need};
+  // "skipped" = no database configured (local development): nothing real to read
+  const balance=read.status==="ok"?read.balance:read.status==="skipped"&&Number.isInteger(p.balance)?p.balance:null;
+  if(!Number.isInteger(balance)) return {ok:false,reason:"CHIPS_UNAVAILABLE",need};
   return balance>=need?{ok:true,balance,need}:{ok:false,reason:"NO_CHIPS",balance,need};
 }
 

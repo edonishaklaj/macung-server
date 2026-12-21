@@ -35,6 +35,11 @@ const supa = http.createServer((req, res) => {
       if (!token.startsWith("t-")) { res.writeHead(401); return res.end("{}"); }
       return send({ id: uid(token), is_anonymous: false });
     }
+    // the balance read before a new round (like the harness)
+    if (req.url.startsWith("/rest/v1/profiles?")) {
+      const id = new globalThis.URL(req.url, "http://x").searchParams.get("id").replace(/^eq\./, "");
+      return send(id in balances ? [{ balance: balances[id] }] : []);
+    }
     const b = body ? JSON.parse(body) : {};
     if (req.url.endsWith("/debit_online_chips")) {
       const d = Math.min(balances[b.p_user] || 0, b.p_amount);

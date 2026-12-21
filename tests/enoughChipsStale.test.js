@@ -1,12 +1,12 @@
-// Pika 5 (raport, pa ndryshim rregullash): enoughChips kur bilanci ndryshoi
-// PAS konfirmimit të fundit dhe leximi i ri dështon. Ky test DOKUMENTON
-// sjelljen aktuale; kur të miratohet zgjidhja (shih RAPORTI), ndryshohet.
+// Pika 5 (korrigjim, miratuar): enoughChips kur bilanci ndryshoi PAS
+// konfirmimit të fundit dhe leximi i ri dështon → loja NUK nis me bilancin e
+// vjetër; lojtari provon përsëri dhe vendos bilanci i lexuar tani.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("path");
 const { harness, until, bySeat } = require("./helpers/harness");
 
-const MS = 1500;
+const MS = 3000;
 const h = harness({ REMATCH_MS: String(MS), RECONNECT_GRACE_MS: "5000" },
   { nodeArgs: ["--require", path.join(__dirname, "helpers", "anyHandWins.js")] });
 test.before(() => h.start());
@@ -22,7 +22,7 @@ async function finish(ps) {
   await until(() => ps[0].saw("paymentsSettled").length === n.get(ps[0])[1] + 1);
 }
 
-test("sjellja aktuale: bilanci ra nën minimumin + leximi dështon → loja nis me bilancin e vjetër", async () => {
+test("bilanci ra nën minimumin + leximi dështon → loja nuk nis; leximi i ri vendos", async () => {
   const ps = await h.table(2, 1);   // tavolina 1: Maçung = 200 centë
   await finish(ps);
   const p = ps[1];
@@ -30,11 +30,12 @@ test("sjellja aktuale: bilanci ra nën minimumin + leximi dështon → loja nis 
   // jashtë lojës (p.sh. blerje karte në pajisje tjetër): bilanci bie në 50
   h.balances[id] = 50;
   h.balanceDown = 503;               // leximi i ri dështon
-  const res = await Promise.all(ps.map((q) => q.emit("rematchAccept", { code: q.code })));
-  h.balanceDown = null;
-  // AKTUALISHT: pranohet me bilancin e konfirmuar më parë (në memorie)
-  assert.equal(res[1].ok, true, "pranohet me bilancin e vjetër");
-  await until(() => ps.every((q) => q.state.roundNum === 2), 5000);
-  // lojtari ulet në tavolinë me 50 < 200 (minimumi i tavolinës)
-  assert.ok(h.balances[id] < 200, `bilanci real ${h.balances[id]}`);
+  const [r] = await Promise.all([p.emit("rematchAccept", { code: p.code })]);
+  assert.equal(r.error, "CHIPS_UNAVAILABLE", "bilanci i vjetër nuk përdoret");
+  assert.equal(ps[0].state.roundNum, 1, "loja nuk nisi");
+  h.balanceDown = null;              // leximi punon përsëri
+  const [again] = await Promise.all([p.emit("rematchAccept", { code: p.code })]);
+  assert.equal(again.error, "NO_CHIPS", "vendos bilanci real 50 < 200");
+  assert.equal(again.balance, 50);
+  assert.equal(ps[0].state.roundNum, 1, "asnjë lojë me bilanc të pamjaftueshëm");
 });
