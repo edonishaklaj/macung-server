@@ -19,7 +19,7 @@ const { attachFriends } = require("./friendPresence");
 const { attachInvites, attachFriendPush } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
-const { createPush } = require("./pushNotify");
+const { createPush, createOneSignal } = require("./pushNotify");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -52,39 +52,22 @@ const io = new Server(server, {
 // the browser sends: the game logs in to OneSignal with the account id.
 // Pika 49: `from` = the account the message is about; players in a block with
 // it get nothing (and nothing is sent if the blocks can't be checked).
-async function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
-  if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
-  let targets=[...new Set((userIds||[]).filter(Boolean))];
-  if(targets.length===0) return;
-  if(from){
-    const peers=await blockPeers(from,fetchFn);
-    if(!peers) return;
-    targets=targets.filter(id=>!peers.has(id));
-    if(targets.length===0) return;
-  }
-  try{
-    await fetchFn("https://api.onesignal.com/notifications",{
-      method:"POST",
-      headers:{
-        "Content-Type":"application/json",
-        "Authorization":`Basic ${process.env.ONESIGNAL_REST_API_KEY}`
-      },
-      body:JSON.stringify({
-        app_id:process.env.ONESIGNAL_APP_ID,
-        include_aliases:{external_id:targets},
-        target_channel:"push",
-        headings:{en:title},
-        contents:{en:message},
-        url
-      })
-    });
-  }catch(e){ console.log("Push error:",e.message); report("WARNING","push","push notification failed",{reason:e.message}); }
+// The OneSignal answer is checked (pushNotify.createOneSignal): a push
+// counts as sent only when OneSignal accepted it for a recipient.
+const oneSignal=createOneSignal({
+  appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
+  blockPeers, report:(...a)=>report(...a),
+});
+function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
+  return createOneSignal({appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
+    fetchFn, blockPeers, report:(...a)=>report(...a)}).send(userIds,title,message,from,url);
 }
 
 // Pika 92: friend events, rewards and the daily bonus (see pushNotify.js)
 const push=createPush({
   rpc:(name,body)=>serverRpc(name,body,fetch),
-  send:(ids,title,message,from,url)=>sendPush(ids,title,message,fetch,from,url),
+  send:(ids,title,message,from,url)=>oneSignal.send(ids,title,message,from,url),
+  enabled:oneSignal.enabled,
 });
 const dailyPush=setInterval(()=>push.dailyTick().catch(()=>{}),15*60000);
 if(dailyPush.unref) dailyPush.unref();
@@ -727,13 +710,18 @@ function beginRematch(r){
 
 // Enough chips for one more game: the table's Maçung value. Waits for the
 // payments of the game that just ended, then reads the saved balance.
+// Pika 5 (korrigjim, miratuar): only a balance read NOW decides. The balance
+// kept in memory may be old (chips spent elsewhere after the last
+// confirmation), so a failed read never starts a game: "CHIPS_UNAVAILABLE"
+// and the player tries again.
 async function enoughChips(r,p){
   const need=minChips(r);
   if(!p.userId) return {ok:false,reason:"NO_CHIPS",balance:0,need};
   try{ await Promise.race([r.settling,new Promise(res=>setTimeout(res,10000))]); }catch{ /* reported by settleRound */ }
   const read=await readBalance(p.userId);
-  const balance=read.status==="ok"?read.balance:(Number.isInteger(p.balance)?p.balance:null);
-  if(balance===null) return {ok:false,reason:"CHIPS_UNAVAILABLE",need};
+  // "skipped" = no database configured (local development): nothing real to read
+  const balance=read.status==="ok"?read.balance:read.status==="skipped"&&Number.isInteger(p.balance)?p.balance:null;
+  if(!Number.isInteger(balance)) return {ok:false,reason:"CHIPS_UNAVAILABLE",need};
   return balance>=need?{ok:true,balance,need}:{ok:false,reason:"NO_CHIPS",balance,need};
 }
 
@@ -780,12 +768,33 @@ async function startRematch(r){
   r.rematchStarting=true;
   if(r.readyTimer&&r.readyTimer!==true) clearTimeout(r.readyTimer);
   r.readyTimer=true;
-  // players who joined during the game: the same chips rule
-  for(const q of [...r.pending]){
-    if(q.disconnected) continue;
-    const c=await enoughChips(r,q);
-    if(rooms[r.code]!==r||!r.roundEnded) return;
-    if(!c.ok&&r.pending.includes(q)) dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
+  // Pika 5 (korrigjim): right before the deal, EVERYBODY who would get cards
+  // (r.players and r.pending) is checked again — a balance can fall after
+  // the player accepted (chips spent elsewhere). Not enough or not verified
+  // → no cards: that player leaves the table. Fewer than two left → no game.
+  // r.rematchStarting stays true meanwhile, so a late accept or the timer
+  // can't start (or pay) a second round; startNextRound runs once.
+  const round=r.roundNum;
+  // (also players away right now: one who comes back during the check is
+  // still checked; startNextRound drops those still away)
+  // Players may join (r.pending) while the database answers: the check runs
+  // again for every newcomer until all participants are verified, and the
+  // deal follows synchronously right after the last check (no await in
+  // between), so nobody unverified gets cards. A table has at most 4 seats,
+  // so this ends.
+  const verified=new Set();
+  for(;;){
+    const seated=[...r.players,...r.pending].filter(q=>!verified.has(q));
+    if(seated.length===0) break;
+    const checks=await Promise.all(seated.map(q=>
+      enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"}))));
+    if(rooms[r.code]!==r||!r.roundEnded||r.roundNum!==round){ r.rematchStarting=false; return; }
+    seated.forEach((q,i)=>{
+      const c=checks[i];
+      verified.add(q);
+      if(c.ok||!(r.players.includes(q)||r.pending.includes(q))) return;
+      dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
+    });
   }
   r.rematchStarting=false;
   r.readyTimer=null;

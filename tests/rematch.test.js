@@ -173,12 +173,16 @@ test("8. not enough chips: can't accept (told why); the others go on without the
   await dealt(rich, rn + 1);
 });
 
-test("9. the balance can't be read now: the last confirmed balance decides; none known → try again", async () => {
+test("9. the balance can't be read now: no start on an old balance → try again, then plays", async () => {
   const ps = await h.table(2, 1);
   await finish(ps);
   h.balanceDown = 503;
   const res = await accept(ps);
-  res.forEach((r) => assert.equal(r.ok, true, "last confirmed balance used"));
+  res.forEach((r) => assert.equal(r.error, "CHIPS_UNAVAILABLE", "an unread balance never starts a game"));
+  assert.equal(ps[0].state.roundNum, 1);
+  h.balanceDown = null;
+  const again = await accept(ps);
+  again.forEach((r) => assert.equal(r.ok, true, "read again → accepted"));
   await dealt(ps, 2);
 });
 

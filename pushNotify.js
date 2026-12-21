@@ -5,6 +5,17 @@
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SITE = "https://www.macung.com";
 
+// Where each notification opens the app (the page reads ?njoftim= once, see
+// macung src/pushLinks.js). Nothing here joins a room or starts a game.
+const LINK = {
+  invite:  code => `${SITE}/?njoftim=ftese&dhoma=${code}`,
+  request: ()   => `${SITE}/?njoftim=kerkesa`,
+  accept:  ()   => `${SITE}/?njoftim=shoket`,
+  online:  ()   => `${SITE}/?njoftim=shoket`,
+  daily:   ()   => `${SITE}/?njoftim=bonusi`,
+  reward:  ()   => `${SITE}/?njoftim=shperblimet`,
+};
+
 const TEXT = {
   invite:  name => `${name} të ftoi për një lojë Maçung!`,
   request: name => `${name} të dërgoi një kërkesë për shoqëri.`,
@@ -16,36 +27,43 @@ const TEXT = {
 
 const cleanName = n => (typeof n === "string" ? n.replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 24) : "") || "Një shok";
 
-// rpc(name, body) → JSON | null ; send(ids, title, message, from, url) → Promise
-function createPush({ rpc, send, now = Date.now, onlineQuietMs = 30 * 60000 }) {
+// rpc(name, body) → JSON | null
+// send(ids, title, message, from, url) → {ok, sent, reason}: ok only when
+// OneSignal accepted the notification for at least one recipient.
+// enabled() → false when OneSignal is not configured: nothing is claimed in
+// the database and nothing is reported as sent.
+function createPush({ rpc, send, now = Date.now, onlineQuietMs = 30 * 60000, enabled = () => true }) {
   const lastSeen = new Map(); // userId → last time they left (for "came online")
 
   async function call(name, body) {
     try { return await rpc(name, body); } catch { return null; }
   }
+  async function deliver(...args) {
+    try { const r = await send(...args); return r === true || r?.ok === true; } catch { return false; }
+  }
 
   return {
     // Ftesë për një shok që s'e ka lojën të hapur
     async invite(senderId, recipientId, senderName, code) {
-      if (!UUID.test(senderId || "") || !UUID.test(recipientId || "")) return false;
+      if (!enabled() || !UUID.test(senderId || "") || !UUID.test(recipientId || "")) return false;
+      if (typeof code !== "string" || !/^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/.test(code)) return false;
       if (await call("macung_push_invite", { p_sender: senderId, p_recipient: recipientId }) !== true) return false;
-      await send([recipientId], "Maçung 🃏", TEXT.invite(cleanName(senderName)), senderId, `${SITE}/online#dhoma=${code}`);
-      return true;
+      return deliver([recipientId], "Maçung 🃏", TEXT.invite(cleanName(senderName)), senderId, LINK.invite(code));
     },
 
     // Kërkesë ose pranim shoqërie (verifikohet në databazë që ndodhi vërtet)
     async friendEvent(senderId, recipientId, kind) {
-      if (kind !== "request" && kind !== "accept") return false;
+      if (!enabled() || (kind !== "request" && kind !== "accept")) return false;
       if (!UUID.test(senderId || "") || !UUID.test(recipientId || "") || senderId === recipientId) return false;
       const name = await call("macung_push_friend_event", { p_sender: senderId, p_recipient: recipientId, p_kind: kind });
       if (typeof name !== "string") return false;
-      await send([recipientId], "Maçung", TEXT[kind](cleanName(name)), senderId, `${SITE}/profili`);
-      return true;
+      return deliver([recipientId], "Maçung", TEXT[kind](cleanName(name)), senderId, LINK[kind]());
     },
 
     // Thirret kur një llogari hap lidhjen e parë (presence). onlineIds = kush e ka lojën hapur.
     async cameOnline(userId, onlineIds) {
       if (!UUID.test(userId || "")) return 0;
+      if (!enabled()) { lastSeen.delete(userId); return 0; }
       const left = lastSeen.get(userId);
       lastSeen.delete(userId);
       if (left && now() - left < onlineQuietMs) return 0; // vetëm rilidhje / rifreskim
@@ -53,8 +71,8 @@ function createPush({ rpc, send, now = Date.now, onlineQuietMs = 30 * 60000 }) {
       const rows = await call("macung_push_online", { p_user: userId, p_exclude: exclude });
       if (!Array.isArray(rows) || rows.length === 0) return 0;
       const ids = rows.map(r => r?.id).filter(id => UUID.test(id || ""));
-      if (ids.length) await send(ids, "Maçung", TEXT.online(cleanName(rows[0]?.name)), userId, `${SITE}/`);
-      return ids.length;
+      if (!ids.length) return 0;
+      return await deliver(ids, "Maçung", TEXT.online(cleanName(rows[0]?.name)), userId, LINK.online()) ? ids.length : 0;
     },
 
     wentOffline(userId) {
@@ -66,24 +84,79 @@ function createPush({ rpc, send, now = Date.now, onlineQuietMs = 30 * 60000 }) {
     // Pas një raundi online: kush arriti një qëllim të ri
     async rewards(userIds) {
       const ids = [...new Set((userIds || []).filter(id => UUID.test(id || "")))].slice(0, 8);
-      if (!ids.length) return 0;
+      if (!ids.length || !enabled()) return 0;
       const rows = await call("macung_push_reward_due", { p_users: ids });
       const due = Array.isArray(rows) ? rows.filter(id => UUID.test(id || "")) : [];
-      if (due.length) await send(due, "Maçung 🏆", TEXT.reward(), null, `${SITE}/profili`);
-      return due.length;
+      if (!due.length) return 0;
+      return await deliver(due, "Maçung 🏆", TEXT.reward(), null, LINK.reward()) ? due.length : 0;
     },
 
     // Bonusi ditor (thirret periodikisht)
     async dailyTick(date = new Date(now())) {
       const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Zurich", hour: "numeric", hourCycle: "h23" }).format(date));
-      if (hour < 10 || hour >= 20) return 0; // jo natën
+      if (hour < 10 || hour >= 20 || !enabled()) return 0; // jo natën
       const rows = await call("macung_push_daily_due", {});
       const due = Array.isArray(rows) ? rows.filter(id => UUID.test(id || "")) : [];
-      for (let i = 0; i < due.length; i += 200) // OneSignal: deri në 2000 aliase për thirrje
-        await send(due.slice(i, i + 200), "Maçung 🎁", TEXT.daily(), null, `${SITE}/`);
-      return due.length;
+      let sent = 0;
+      for (let i = 0; i < due.length; i += 200) { // OneSignal: deri në 2000 aliase për thirrje
+        const part = due.slice(i, i + 200);
+        if (await deliver(part, "Maçung 🎁", TEXT.daily(), null, LINK.daily())) sent += part.length;
+      }
+      return sent;
     },
   };
 }
 
-module.exports = { createPush, TEXT };
+// OneSignal sender. The answer is checked before anything counts as sent:
+// configuration, recipients, the block check, the HTTP status, OneSignal's own
+// answer (an empty id = nobody subscribed) and a timeout.
+// → {ok:true, sent:n} | {ok:false, reason:"config"|"no_targets"|"blocked"|
+//    "block_check"|"http_<status>"|"no_recipients"|"timeout"|"error"}
+function createOneSignal({ appId, apiKey, fetchFn = fetch, blockPeers = null, report = () => {}, timeoutMs = 8000 }) {
+  const enabled = () => !!(appId && apiKey);
+  async function send(userIds, title, message, from = null, url = SITE) {
+    if (!enabled()) return { ok: false, reason: "config" };
+    let targets = [...new Set((userIds || []).filter(id => typeof id === "string" && id))];
+    if (!targets.length) return { ok: false, reason: "no_targets" };
+    if (from && blockPeers) {
+      let peers = null;
+      try { peers = await blockPeers(from, fetchFn); } catch { peers = null; }
+      if (!peers) return { ok: false, reason: "block_check" };
+      targets = targets.filter(id => !peers.has(id));
+      if (!targets.length) return { ok: false, reason: "blocked" };
+    }
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetchFn("https://api.onesignal.com/notifications", {
+        method: "POST",
+        signal: ctl.signal,
+        headers: { "Content-Type": "application/json", "Authorization": `Basic ${apiKey}` },
+        body: JSON.stringify({
+          app_id: appId,
+          include_aliases: { external_id: targets },
+          target_channel: "push",
+          headings: { en: title },
+          contents: { en: message },
+          url,
+        }),
+      });
+      let body = null;
+      try { body = await res.json(); } catch { body = null; }
+      if (!res.ok) {
+        report("WARNING", "push", "push refused", { status: res.status });
+        return { ok: false, reason: `http_${res.status}` };
+      }
+      // OneSignal answers 200 with id "" when no recipient is subscribed
+      if (!body || typeof body.id !== "string" || !body.id) return { ok: false, reason: "no_recipients" };
+      return { ok: true, sent: targets.length };
+    } catch (e) {
+      const reason = ctl.signal.aborted ? "timeout" : "error";
+      report("WARNING", "push", "push notification failed", { reason });
+      return { ok: false, reason };
+    } finally { clearTimeout(timer); }
+  }
+  return { enabled, send };
+}
+
+module.exports = { createPush, createOneSignal, TEXT, LINK };

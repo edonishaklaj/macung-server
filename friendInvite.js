@@ -1,5 +1,10 @@
 // Private, transient invitations only. Joining still goes through joinRoom.
-// Pika 92: a friend without the game open gets a push instead (push.invite).
+// Pika 92: the server picks ONE channel per invitation: the friend has the
+// game open → in-app (gameInvite); otherwise → push (push.invite). Never both.
+// A friend in an active game gets neither (the game is not interrupted).
+// reply(true) only when the channel really delivered (socket emit, or
+// OneSignal accepted the push); otherwise reply(false), no false success.
+const { statuses } = require("./friendPresence");
 function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, push = null) {
   let busy = false, next = 0;
   socket.on("inviteFriend", async (data, reply) => {
@@ -27,14 +32,15 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, pu
         const recent = room.invites ||= new Map();
         for (const [target, until] of recent) if (until <= now) recent.delete(target);
         if (!recent.has(id) && recent.size < 10) {
-          for (const [sid, record] of presence.sockets) {
+          const busyNow = statuses([id], presence, rooms)[0]?.status === "playing";
+          if (!busyNow) for (const [sid, record] of presence.sockets) {
             if (record.userId !== id) continue;
             const recipient = namespace.sockets.get(sid);
             if (!recipient?.connected) continue;
             recipient.emit("gameInvite", {code, name:sender.name, tableId:room.tableId});
             sent = true;
           }
-          if (!sent && push && !recent.has(id)) {
+          if (!sent && !busyNow && push) {
             sent = await push.invite(userId, id, sender.name, code).catch(() => false);
           }
           if (sent) recent.set(id, now + 60000);

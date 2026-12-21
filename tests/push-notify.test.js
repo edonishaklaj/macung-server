@@ -12,7 +12,7 @@ function setup(answers = {}, opts = {}) {
   const calls = [], sent = [];
   const push = createPush({
     rpc: async (name, body) => { calls.push([name, body]); const a = answers[name]; return typeof a === "function" ? a(body) : a ?? null; },
-    send: async (...args) => { sent.push(args); },
+    send: async (...args) => { sent.push(args); return {ok: true, sent: args[0].length}; },
     ...opts,
   });
   return {push, calls, sent};
@@ -43,7 +43,7 @@ test("invite: the database decides; link opens the room", async () => {
   const {push, sent} = setup({macung_push_invite: b => b.p_recipient === B});
   assert.equal(await push.invite(A, B, "Edonis", "ABCDEF"), true);
   assert.equal(await push.invite(A, C, "Edonis", "ABCDEF"), false);
-  assert.deepEqual(sent, [[[B], "Maçung 🃏", "Edonis të ftoi për një lojë Maçung!", A, "https://www.macung.com/online#dhoma=ABCDEF"]]);
+  assert.deepEqual(sent, [[[B], "Maçung 🃏", "Edonis të ftoi për një lojë Maçung!", A, "https://www.macung.com/?njoftim=ftese&dhoma=ABCDEF"]]);
 });
 
 test("came online: quiet after a refresh, friends in the app are skipped", async () => {
