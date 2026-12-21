@@ -1,5 +1,6 @@
 // Private, transient invitations only. Joining still goes through joinRoom.
-function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
+// Pika 92: a friend without the game open gets a push instead (push.invite).
+function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, push = null) {
   let busy = false, next = 0;
   socket.on("inviteFriend", async (data, reply) => {
     if (typeof reply !== "function") return;
@@ -33,6 +34,9 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
             recipient.emit("gameInvite", {code, name:sender.name, tableId:room.tableId});
             sent = true;
           }
+          if (!sent && push && !recent.has(id)) {
+            sent = await push.invite(userId, id, sender.name, code).catch(() => false);
+          }
           if (sent) recent.set(id, now + 60000);
         }
       }
@@ -41,4 +45,21 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage) {
     if (socket.connected) reply(sent);
   });
 }
-module.exports = {attachInvites};
+
+// Pika 92: the page reports a friend request it sent or accepted. The server
+// checks in the database that it really happened (and the recipient's
+// preferences) before any push; the page picks neither the text nor a list.
+function attachFriendPush(socket, userId, push) {
+  let next = 0;
+  socket.on("friendPush", async (data, reply) => {
+    const done = v => { if (typeof reply === "function" && socket.connected) reply(v); };
+    const {id, kind} = data || {};
+    if (Date.now() < next || typeof id !== "string" || id.length > 36 || id === userId ||
+        (kind !== "request" && kind !== "accept")) return done(false);
+    next = Date.now() + 1500;
+    let ok = false;
+    try { ok = await push.friendEvent(userId, id, kind); } catch { /* push is optional */ }
+    done(ok);
+  });
+}
+module.exports = {attachInvites, attachFriendPush};

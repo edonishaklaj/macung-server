@@ -16,9 +16,10 @@ const { checkRoom, watchRooms } = require("./gameCheck");
 const { ClientReports } = require("./clientReports");
 const { Presence } = require("./presence");
 const { attachFriends } = require("./friendPresence");
-const { attachInvites } = require("./friendInvite");
+const { attachInvites, attachFriendPush } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
-const { attachPlayerSafety, attachPublicProfile, blockPeers } = require("./playerSafety");
+const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
+const { createPush } = require("./pushNotify");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -51,7 +52,7 @@ const io = new Server(server, {
 // the browser sends: the game logs in to OneSignal with the account id.
 // Pika 49: `from` = the account the message is about; players in a block with
 // it get nothing (and nothing is sent if the blocks can't be checked).
-async function sendPush(userIds, title, message, fetchFn=fetch, from=null){
+async function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
   if(!process.env.ONESIGNAL_APP_ID||!process.env.ONESIGNAL_REST_API_KEY) return;
   let targets=[...new Set((userIds||[]).filter(Boolean))];
   if(targets.length===0) return;
@@ -74,11 +75,19 @@ async function sendPush(userIds, title, message, fetchFn=fetch, from=null){
         target_channel:"push",
         headings:{en:title},
         contents:{en:message},
-        url:"https://macung.com"
+        url
       })
     });
   }catch(e){ console.log("Push error:",e.message); report("WARNING","push","push notification failed",{reason:e.message}); }
 }
+
+// Pika 92: friend events, rewards and the daily bonus (see pushNotify.js)
+const push=createPush({
+  rpc:(name,body)=>serverRpc(name,body,fetch),
+  send:(ids,title,message,from,url)=>sendPush(ids,title,message,fetch,from,url),
+});
+const dailyPush=setInterval(()=>push.dailyTick().catch(()=>{}),15*60000);
+if(dailyPush.unref) dailyPush.unref();
 
 const rooms = {};
 
@@ -478,7 +487,8 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
       {seat:winnerSeat,name:hist.winnerName,userId:hist.winnerUser,outcome:"win",delta:won},
       ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
     ]});
-    if(record) recordGameHistory(record);
+    // Pika 92: a reached goal → «Një shpërblim i ri po të pret» (once per goal)
+    if(record) recordGameHistory(record).then(st=>{ if(st==="ok"&&hist.winnerUser) push.rewards([hist.winnerUser]); });
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -1351,10 +1361,21 @@ presenceNs.on("connection",async(socket)=>{
   const {token,guest}=socket.handshake.auth||{};
   const userId=typeof token==="string"&&token?await verifyUser(token):null;
   if(!socket.connected) return; // closed while the account was checked
+  const wasOnline=!!userId&&[...presence.sockets.values()].some(s=>s.userId===userId);
   if(!presence.add(socket.id,{userId,guestId:guest,address:clientAddress(socket)})){ socket.disconnect(true); return; }
-  socket.on("disconnect",()=>presence.remove(socket.id));
+  socket.on("disconnect",()=>{
+    presence.remove(socket.id);
+    if(userId&&![...presence.sockets.values()].some(s=>s.userId===userId)) push.wentOffline(userId);
+  });
+  // Pika 92: first open page of this account → friends who asked for it get «… sapo hyri online»
+  if(userId&&!wasOnline){
+    const online=new Set();
+    for(const s of presence.sockets.values()) if(s.userId) online.add(s.userId);
+    push.cameOnline(userId,online).catch(()=>{});
+  }
   if(userId) attachFriends(socket,presence,rooms,offset=>friendIds(token,offset));
-  if(userId) attachInvites(socket,userId,rooms,presence,presenceNs,offset=>friendIds(token,offset));
+  if(userId) attachInvites(socket,userId,rooms,presence,presenceNs,offset=>friendIds(token,offset),push);
+  if(userId) attachFriendPush(socket,userId,push);
   socket.emit("online",presence.snapshot());
 });
 
