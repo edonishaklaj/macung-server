@@ -155,7 +155,8 @@ function createStatistics({ report = () => {}, fetchFn = (...a) => fetch(...a), 
     throw new StatsError(503, "UNAVAILABLE");
   }
 
-  const overview = (fresh) => cache.get("overview", TTL.overview, fresh, () => rpc("macung_admin_stats_overview", { p_recording: recording }));
+  // The day is in the key: "sot" of yesterday is not shown after midnight in Zurich
+  const overview = (fresh) => cache.get("overview|" + today(now()), TTL.overview, fresh, () => rpc("macung_admin_stats_overview", { p_recording: recording }));
 
   function period(query, fresh) {
     const r = resolveRange(query, now());

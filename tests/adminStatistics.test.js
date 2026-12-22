@@ -89,6 +89,35 @@ test("the next Zurich day is another period, not the cached one", async () => {
   assert.deepEqual(c.calls.map((x) => x.body.p_from), ["2026-12-22", "2026-12-23"]);
 });
 
+test("overview: yesterday's numbers are never shown after midnight in Zurich (winter, summer, clock changes)", async () => {
+  // [just before midnight, just after] in UTC
+  for (const [before, after] of [["2026-12-22T22:59:59.500Z", "2026-12-22T23:00:00Z"], ["2026-07-01T21:59:59.500Z", "2026-07-01T22:00:00Z"],
+    ["2026-03-28T22:59:59.500Z", "2026-03-28T23:00:00Z"], ["2026-03-29T21:59:59.500Z", "2026-03-29T22:00:00Z"],
+    ["2026-10-25T22:59:59.500Z", "2026-10-25T23:00:00Z"], ["2026-12-31T22:59:59.500Z", "2026-12-31T23:00:00Z"]]) {
+    const c = fake((n) => ({ status: 200, body: { users: n } }));
+    c.t = at(before) - 1000; assert.equal((await c.s.overview()).users, 1);
+    c.t = at(before); assert.equal((await c.s.overview()).users, 1, "the same day: cached");
+    c.t = at(after); assert.equal((await c.s.overview()).users, 2, before + ": the new day is asked again");
+    c.t += 59000; assert.equal((await c.s.overview()).users, 2, "and cached for 60 s as before");
+  }
+  // midnight in UTC is not midnight in Zurich
+  const u = fake((n) => ({ status: 200, body: { users: n } }));
+  u.t = at("2026-12-22T23:59:50Z"); await u.s.overview();
+  u.t = at("2026-12-23T00:00:10Z"); assert.equal((await u.s.overview()).users, 1);
+});
+
+test("overview: a slow answer that was asked before midnight is not given to a request after it", async () => {
+  const go = [];
+  const c = fake((n) => new Promise((ok) => go.push(() => ok({ status: 200, body: { users: n } }))));
+  c.t = at("2026-12-22T22:59:59Z"); const old = c.s.overview();
+  c.t = at("2026-12-22T23:00:01Z"); const fresh = c.s.overview();
+  await until(() => go.length === 2);
+  go[1](); assert.equal((await fresh).users, 2);
+  go[0](); assert.equal((await old).users, 1);
+  assert.equal((await c.s.overview()).users, 2, "the late answer did not replace the new day");
+  assert.equal(c.calls.length, 2);
+});
+
 test("CSV: formulas are defused, separators and quotes kept, real numbers stay numbers", () => {
   for (const v of ["=1+1", "+1", "-1", "@x", "  =1", "\t=1", "\u00a0=1", "|cmd", "%x", "＝1", "\r=1"]) assert.match(csvCell(v), /^"?'/, JSON.stringify(v));
   assert.equal(csvCell("Besa"), "Besa");
