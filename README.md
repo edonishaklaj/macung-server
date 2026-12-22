@@ -22,6 +22,7 @@ Frontend-i (React) është në repository-n `edonishaklaj/macung`.
 | `input.js` | Validimi i të dhënave që vijnë nga klientët |
 | `roomCode.js` | Kodet e dhomave |
 | `origins.js` | Faqet e lejuara (CORS) |
+| `admin.js` | API private e administratorit `/api/admin/*` (Pika 97) |
 | `monitor.js`, `gameCheck.js`, `clientReports.js` | Monitorimi i gabimeve (Pika 09) |
 | `tests/` | Testet automatike (`tests/helpers/harness.js` nis një server të vërtetë me Supabase të simuluar) |
 | `.github/workflows/ci.yml` | CI në GitHub Actions (Pika 08) |
@@ -52,6 +53,22 @@ të verifikuar nga serveri (`verifyAccount` në `chips.js`) para çdo dhome, ven
 
 `rejoinRoom` kërkon tokenin e vendit dhe sesionin e së njëjtës llogari; pronari nuk zhvendoset para se verifikimi të ketë sukses.
 Numëruesi `/presence` mbetet edhe për vizitorët.
+
+## Administrimi (Pika 97)
+
+`GET /api/admin/me` me `Authorization: Bearer <Supabase access token>`. Çdo rrugë e `/api/admin/*` kalon nga `requireAdmin`
+(`admin.js`): llogaria verifikohet në Supabase për çdo kërkesë dhe id-ja duhet të jetë e barabartë me `ADMIN_USER_ID` (Render → Environment).
+
+| Statusi | Kuptimi |
+|---|---|
+| 200 | administrator (`{"admin":true}`) |
+| 401 | pa sesion, sesion i pavlefshëm/i skaduar ose llogari anonime |
+| 403 | llogari e vlefshme, por jo administrator |
+| 429 | shumë kërkesa (`Retry-After`, `retryAfter` në sekonda) |
+| 503 | Supabase nuk u arrit, ose `ADMIN_USER_ID` mungon / nuk është UUID |
+
+Refuzimet shkruhen në log si `[MONITOR] … "cat":"admin.access"`, pa token, email ose adresë.
+Rrugët e reja shtohen vetëm brenda `createAdminRouter`, pas `router.use(…requireAdmin…)`.
 
 ## Shpërndarja online
 
