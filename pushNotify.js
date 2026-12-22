@@ -107,6 +107,31 @@ function createPush({ rpc, send, now = Date.now, onlineQuietMs = 30 * 60000, ena
   };
 }
 
+// Which of these accounts allow notifications at all (macung_push_prefs.all_on;
+// no row = the default, on). null = the preferences could not be read: then
+// nothing is sent. Only for pushes that no macung_push_* function has checked.
+async function pushAllowed(userIds, { url = process.env.SUPABASE_URL || "https://dswusdqjvifwodedbygg.supabase.co",
+  key = process.env.SUPABASE_SERVICE_ROLE_KEY || "", fetchFn = fetch, report = () => {}, timeoutMs = 5000 } = {}) {
+  const ids = [...new Set((userIds || []).filter(id => UUID.test(id || "")))];
+  if (!ids.length) return [];
+  let status = "config";
+  try {
+    if (!key) throw new Error("no key");
+    status = "error";
+    const res = await fetchFn(`${url}/rest/v1/macung_push_prefs?select=user_id,all_on&user_id=in.(${ids.join(",")})`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) { status = res.status; throw new Error("prefs"); }
+    const rows = await res.json();
+    if (!Array.isArray(rows)) throw new Error("prefs");
+    const off = new Set(rows.filter(r => r?.all_on !== true).map(r => String(r?.user_id).toLowerCase()));
+    return ids.filter(id => !off.has(id.toLowerCase()));
+  } catch {
+    report("WARNING", "push", "notification preferences not readable: room push not sent", { status });
+    return null;
+  }
+}
+
 // OneSignal sender. The answer is checked before anything counts as sent:
 // configuration, recipients, the block check, the HTTP status, OneSignal's own
 // answer (an empty id = nobody subscribed) and a timeout.
@@ -159,4 +184,4 @@ function createOneSignal({ appId, apiKey, fetchFn = fetch, blockPeers = null, re
   return { enabled, send };
 }
 
-module.exports = { createPush, createOneSignal, TEXT, LINK };
+module.exports = { createPush, createOneSignal, pushAllowed, TEXT, LINK };

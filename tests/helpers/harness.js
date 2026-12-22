@@ -58,6 +58,12 @@ function harness(env, { nodeArgs = [] } = {}) {
         };
         return h.balanceDelay ? setTimeout(answer, h.balanceDelay) : answer();
       }
+      // «Të gjitha njoftimet» of the accounts (h.pushOff = ids with it off; h.prefsDown = not readable)
+      if (req.url.startsWith("/rest/v1/macung_push_prefs?")) {
+        if (h.prefsDown) return send.fail(h.prefsDown);
+        const ids = new URL(req.url, "http://x").searchParams.get("user_id").slice(4, -1).split(",");
+        return send(ids.filter((x) => h.pushOff?.has(x)).map((user_id) => ({ user_id, all_on: false })));
+      }
       const b = body ? JSON.parse(body) : {};
       const fn = req.url.split("/").pop();
       if (fn === "macung_list_friends" && h.friendPage) return send(h.friendPage(req.headers.authorization,b));

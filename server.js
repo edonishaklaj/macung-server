@@ -14,12 +14,12 @@ const { isAllowedOrigin } = require("./origins");
 const { report, roomRef, userRef, shortStack } = require("./monitor");
 const { checkRoom, watchRooms } = require("./gameCheck");
 const { ClientReports } = require("./clientReports");
-const { Presence } = require("./presence");
+const { Presence, onlineAccounts } = require("./presence");
 const { attachFriends } = require("./friendPresence");
 const { attachInvites, attachFriendPush } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
-const { createPush, createOneSignal } = require("./pushNotify");
+const { createPush, createOneSignal, pushAllowed } = require("./pushNotify");
 const { createAdminRouter } = require("./admin");
 const { createMonitoring } = require("./adminMonitoring");
 const { createSuspensions, suspendedAnswer } = require("./suspensions");
@@ -33,7 +33,7 @@ app.use(cors({ origin: corsOrigin }));
 // Pika 99: accounts, suspensions and reports (adminModeration.js)
 // Pika 100: statistics, read-only (adminStatistics.js)
 app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring(), statistics: createStatistics({ report }),
-  moderation: { onlineIds: () => new Set([...presence.sockets.values()].map(s=>s.userId).filter(Boolean)), onSuspended: id => suspendSeats(id).catch(e=>report("ERROR","admin.suspension","seat not freed: "+(e&&e.message),{})) } }));
+  moderation: { onlineIds: () => onlineAccounts(presence,rooms), onSuspended: id => suspendSeats(id).catch(e=>report("ERROR","admin.suspension","seat not freed: "+(e&&e.message),{})) } }));
 app.use(express.json());
 // Pika 09: error reports from the game in the browser → server log ([MONITOR])
 const clientReports=new ClientReports({report,isAllowedOrigin});
@@ -67,9 +67,14 @@ const oneSignal=createOneSignal({
   appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
   blockPeers, report:(...a)=>report(...a),
 });
-function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
+// The accounts' own «Të gjitha njoftimet» is read first (pushAllowed): switched
+// off on one device it counts for every device that is still subscribed.
+async function sendPush(userIds, title, message, fetchFn=fetch, from=null, url="https://www.macung.com"){
+  if(!oneSignal.enabled()) return {ok:false,reason:"config"};
+  const ids=await pushAllowed(userIds,{fetchFn,report:(...a)=>report(...a)});
+  if(!ids) return {ok:false,reason:"prefs_check"};
   return createOneSignal({appId:process.env.ONESIGNAL_APP_ID, apiKey:process.env.ONESIGNAL_REST_API_KEY,
-    fetchFn, blockPeers, report:(...a)=>report(...a)}).send(userIds,title,message,from,url);
+    fetchFn, blockPeers, report:(...a)=>report(...a)}).send(ids,title,message,from,url);
 }
 
 // Pika 92: friend events, rewards and the daily bonus (see pushNotify.js)

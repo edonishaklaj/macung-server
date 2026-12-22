@@ -287,3 +287,37 @@ test("the text for the player: time left, unknown reason, nothing else", async (
   const s = createSuspensions({ enabled: true, fetchFn: async () => { throw new Error("x"); } });
   assert.deepEqual(await s.of(OTHER), { ok: false, answer: null });
 });
+
+test("online means the same in the live panel, the user list and the profile: page open or seat connected, each account once", async () => {
+  let asked = [];
+  const rows = () => Object.values(h.ids).map((id) => ({ id, name: "N", icon: null }));
+  h.answers = { macung_admin_users: (b) => { asked = b.p_online; return { total: 1, rows: rows() }; }, macung_admin_user: (b) => ({ id: b.p_user, name: "N", games: {}, audit: {} }) };
+  const views = async (id) => {
+    const live = (await api("/monitoring")).body, list = (await api("/users/search", { status: "all", sort: "chips", desc: true })).body.rows;
+    assert.equal(live.summary.online, asked.length, "both views count the same accounts");
+    assert.equal(new Set(asked).size, asked.length);
+    assert.equal(list.filter((u) => u.online).length, live.summary.online);
+    assert.equal((await api(`/users/${id}`)).body.online, asked.includes(id));
+    return asked.includes(id);
+  };
+  const { io } = require("socket.io-client");
+  const tab = async (name) => {
+    const s = io(h.URL + "/presence", { auth: { token: "t-" + name }, transports: ["websocket"], forceNew: true });
+    h.sockets.push(s); await new Promise((r) => s.once("online", r)); return s;
+  };
+  // at a table, page in the background: only the game connection is left
+  const [a, b] = await h.table(2);
+  assert.equal(await views(idOf(a)), true);
+  // the same account also with two open tabs is still one
+  const tabs = [await tab(a.name), await tab(a.name)];
+  const before = asked.length;
+  assert.equal(await views(idOf(a)), true);
+  assert.equal(asked.length, before);
+  // connection lost: the seat is kept, but the account is not online
+  for (const s of tabs) s.close();
+  a.drop();
+  await until(() => b.saw("playerOffline").length);
+  await wait(50);
+  assert.equal(await views(idOf(a)), false);
+  assert.equal(await views(idOf(b)), true);
+});
