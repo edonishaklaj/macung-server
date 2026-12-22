@@ -55,7 +55,7 @@ test("OneSignal: no recipients, blocked or unchecked blocks → nothing sent", a
 test("push: disabled → no database claim, no success", async () => {
   const calls = [];
   const push = createPush({rpc: async n => { calls.push(n); return true; }, send: async () => ({ok: true}), enabled: () => false});
-  assert.equal(await push.invite(A, B, "Edonis", "ABCDEF"), false);
+  assert.equal(await push.invite(A, B, "Arben", "ABCDEF"), false);
   assert.equal(await push.friendEvent(A, B, "request"), false);
   assert.equal(await push.rewards([A]), 0);
   assert.deepEqual(calls, []);
@@ -64,13 +64,13 @@ test("push: disabled → no database claim, no success", async () => {
 test("push: a refused send is never reported as sent", async () => {
   const push = createPush({rpc: async n => n === "macung_push_invite" ? true : n === "macung_push_friend_event" ? "Arben" : [B],
     send: async () => ({ok: false, reason: "http_400"})});
-  assert.equal(await push.invite(A, B, "Edonis", "ABCDEF"), false);
+  assert.equal(await push.invite(A, B, "Arben", "ABCDEF"), false);
   assert.equal(await push.friendEvent(A, B, "accept"), false);
   assert.equal(await push.rewards([B]), 0);
   assert.equal(await push.cameOnline(A, new Set()), 0);
   const throwing = createPush({rpc: async () => true, send: async () => { throw new Error("x"); }});
-  assert.equal(await throwing.invite(A, B, "Edonis", "ABCDEF"), false);
-  assert.equal(await throwing.invite(A, B, "Edonis", "bad code"), false);
+  assert.equal(await throwing.invite(A, B, "Arben", "ABCDEF"), false);
+  assert.equal(await throwing.invite(A, B, "Arben", "bad code"), false);
 });
 
 test("links open the right place in the app (never a room join)", () => {
