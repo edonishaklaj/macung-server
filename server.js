@@ -23,6 +23,7 @@ const { createPush, createOneSignal } = require("./pushNotify");
 const { createAdminRouter } = require("./admin");
 const { createMonitoring } = require("./adminMonitoring");
 const { createSuspensions, suspendedAnswer } = require("./suspensions");
+const { createStatistics } = require("./adminStatistics");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
@@ -30,7 +31,8 @@ const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
 app.use(cors({ origin: corsOrigin }));
 // Pika 97: private administration, every route checked by requireAdmin (admin.js)
 // Pika 99: accounts, suspensions and reports (adminModeration.js)
-app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring(),
+// Pika 100: statistics, read-only (adminStatistics.js)
+app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring(), statistics: createStatistics({ report }),
   moderation: { onlineIds: () => new Set([...presence.sockets.values()].map(s=>s.userId).filter(Boolean)), onSuspended: id => suspendSeats(id).catch(e=>report("ERROR","admin.suspension","seat not freed: "+(e&&e.message),{})) } }));
 app.use(express.json());
 // Pika 09: error reports from the game in the browser → server log ([MONITOR])

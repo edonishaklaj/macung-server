@@ -24,6 +24,7 @@ Frontend-i (React) është në repository-n `edonishaklaj/macung`.
 | `origins.js` | Faqet e lejuara (CORS) |
 | `admin.js` | API private e administratorit `/api/admin/*` (Pika 97) |
 | `adminMonitoring.js` | Lojtarët online dhe tavolinat për panelin e administratorit (Pika 98) |
+| `adminStatistics.js` | Statistikat e platformës dhe eksporti CSV, vetëm lexim (Pika 100) |
 | `monitor.js`, `gameCheck.js`, `clientReports.js` | Monitorimi i gabimeve (Pika 09) |
 | `tests/` | Testet automatike (`tests/helpers/harness.js` nis një server të vërtetë me Supabase të simuluar) |
 | `.github/workflows/ci.yml` | CI në GitHub Actions (Pika 08) |
@@ -90,6 +91,20 @@ Pa të: këto rrugë kthejnë 503 `NOT_ENABLED` dhe loja nuk bën asnjë kërkes
 Masa dhe historiku shkruhen në një transaksion; i njëjti `requestId` pranohet një herë. Masat: 30 për 5 minuta (`ADMIN_ACTION_MAX`).
 `suspensions.js` pyet databazën në krijim, hyrje, kërkim loje, para çdo shpërndarjeje dhe te revanshi. Raundi në zhvillim
 luhet deri në fund si zakonisht (edhe me rilidhje). Nëse pezullimet nuk lexohen dot, loja e re nuk fillon (`AUTH_UNAVAILABLE`).
+
+### Statistikat (Pika 100)
+
+Vetëm lexim. Llogaritjet bëhen në PostgreSQL (migrimi `20261229120000_admin_statistics.sql` në repon e faqes, pas atij të Pikës 99);
+pa migrimin, rrugët kthejnë 501 `NOT_INSTALLED`. Nuk ka variabël të re.
+
+| Rruga (`/api/admin…`) | Çka kthen |
+|---|---|
+| `GET /stats/overview` | gjendja tani: llogaritë, aktivët 1/7/30 ditë, raundet, pezullimet, raportimet |
+| `GET /stats/period?range=…` | periudha: `today`, `yesterday`, `7d`, `30d`, `month`, `lastMonth`, `year`, `all`, `custom` (`from`, `to`) |
+| `GET /stats/export?section=…&range=…` | CSV: `summary`, `days`, `hours`, `tables`, `players`; pa email, id ose token |
+
+Ditët janë në Europe/Zurich, të dhënat në UTC. Raundet numërohen sipas `game_id`, jo sipas rreshtave. Historia ekziston vetëm kur
+`GAME_HISTORY=1`; koha e pambuluar kthehet `null`, kurrë 0. Përgjigjet mbahen 60–300 sekonda; `fresh=1` pyet databazën më së shumti çdo 10 sekonda.
 
 Rrugët e reja shtohen vetëm brenda `createAdminRouter`, pas `router.use(…requireAdmin…)`.
 

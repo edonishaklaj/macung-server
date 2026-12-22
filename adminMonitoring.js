@@ -161,4 +161,4 @@ function createMonitoring({ rooms, presence, tables, profiles = new ProfileCache
   };
 }
 
-module.exports = { createMonitoring, ProfileCache, cleanName, MAX_PLAYERS, MAX_TABLES };
+module.exports = { createMonitoring, ProfileCache, cleanName, cleanIcon, MAX_PLAYERS, MAX_TABLES };
