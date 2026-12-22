@@ -14,6 +14,7 @@
 // Never logged: tokens, the configured id, addresses, account details (an
 // account appears only as monitor.userRef, like everywhere else in the log).
 const express = require("express");
+const { createModerationRouter } = require("./adminModeration");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const NIL = "00000000-0000-0000-0000-000000000000";
@@ -70,7 +71,7 @@ function createAdminGuards({ verifyAccount, report, userRef, env = process.env, 
     log(`ADMIN_USER_ID ${String(env.ADMIN_USER_ID ?? "").trim() ? "nuk është UUID e vlefshme" : "mungon"} — /api/admin refuzon çdo qasje (loja nuk preket).`);
   }
   const windowMs = positive(env.ADMIN_RATE_WINDOW_MS, 5 * 60 * 1000);
-  const perAddress = new RateLimiter({ max: positive(env.ADMIN_RATE_MAX, 60), windowMs, now });
+  const perAddress = new RateLimiter({ max: positive(env.ADMIN_RATE_MAX, 120), windowMs, now });
   const overall = new RateLimiter({ max: positive(env.ADMIN_RATE_MAX_TOTAL, 600), windowMs, now });
   let grantedAt = -Infinity;
 
@@ -130,7 +131,10 @@ function createAdminRouter(deps) {
   router.get("/me", (req, res) => res.json({ admin: true }));
   // Pika 98: players online and tables (adminMonitoring.js), read-only
   if (deps.monitoring) router.get("/monitoring", async (req, res) => res.json(await deps.monitoring()));
-  // ↓ later admin routes (Pika 99–100) go here, never above router.use(…)
+  // Pika 99: accounts, suspensions, reports, audit log (adminModeration.js)
+  if (deps.moderation) router.use(createModerationRouter({ ...deps.moderation, report: deps.report, userRef: deps.userRef,
+    limiter: new RateLimiter({ max: positive((deps.env || process.env).ADMIN_ACTION_MAX, 30), windowMs: 5 * 60 * 1000 }) }));
+  // ↓ later admin routes (Pika 100) go here, never above router.use(…)
 
   router.use((req, res) => res.status(404).json({ error: "NOT_FOUND" }));
   // Errors: no message or stack in the answer

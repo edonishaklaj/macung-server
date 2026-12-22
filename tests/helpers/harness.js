@@ -29,6 +29,7 @@ function harness(env, { nodeArgs = [] } = {}) {
     }
     return h.ids[token];
   };
+  h.sanctions = {};
   h.total = () => Object.values(h.balances).reduce((a, b) => a + b, 0);
   h.balanceOf = (p) => h.balances[h.ids["t-" + p.name]];
   const supa = http.createServer((req, res) => {
@@ -110,6 +111,10 @@ function harness(env, { nodeArgs = [] } = {}) {
         out = h.profile ? h.profile(b) : [{ name: "DB", icon: null, wins: 63, losses: 37, macung_wins: 5, kent_wins: 58, surrenders: 9, friendship: "none" }];
       } else if (base === "macung_server_friend") {
         out = h.friend ? h.friend(b) : "sent";
+      } else if (base === "macung_active_sanctions") {
+        // Pika 99: h.sanctions[id] = {category, until (ms) or null}; the time decides, like in SQL
+        out = b.p_users.filter((u) => h.sanctions[u] && (h.sanctions[u].until === null || h.sanctions[u].until > Date.now()))
+          .map((u) => ({ user_id: u, category: h.sanctions[u].category, ends_at: null, seconds_left: h.sanctions[u].until === null ? null : (h.sanctions[u].until - Date.now()) / 1000 }));
       } else out = once ? { recorded: true } : true;
       if (once) h.ops[b.p_op] = typeof out === "object" ? out : { value: out };
     }

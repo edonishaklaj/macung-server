@@ -22,13 +22,16 @@ const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = 
 const { createPush, createOneSignal } = require("./pushNotify");
 const { createAdminRouter } = require("./admin");
 const { createMonitoring } = require("./adminMonitoring");
+const { createSuspensions, suspendedAnswer } = require("./suspensions");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
 const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
 app.use(cors({ origin: corsOrigin }));
 // Pika 97: private administration, every route checked by requireAdmin (admin.js)
-app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring() }));
+// Pika 99: accounts, suspensions and reports (adminModeration.js)
+app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring(),
+  moderation: { onlineIds: () => new Set([...presence.sockets.values()].map(s=>s.userId).filter(Boolean)), onSuspended: id => suspendSeats(id).catch(e=>report("ERROR","admin.suspension","seat not freed: "+(e&&e.message),{})) } }));
 app.use(express.json());
 // Pika 09: error reports from the game in the browser → server log ([MONITOR])
 const clientReports=new ClientReports({report,isAllowedOrigin});
@@ -565,6 +568,8 @@ function endRoundBySurrender(code, winnerSeat){
 // Errors the page can tell apart (code): log in again vs. the check is down for now
 const AUTH_REQUIRED={error:"Për të luajtur online, kyçu ose krijo një llogari.",code:"AUTH_REQUIRED"};
 const AUTH_UNAVAILABLE={error:"Llogaria nuk mund të verifikohet tani. Provo përsëri pas pak.",code:"AUTH_UNAVAILABLE",retry:true};
+// Pika 99: administrative suspensions (suspensions.js) stop new online play only
+const suspensions=createSuspensions({report});
 const SEAT_OTHER_ACCOUNT={error:"Ky vend i përket një llogarie tjetër.",code:"SEAT_OTHER_ACCOUNT"};
 
 function safeHandler(event, fn, limiter, onFlood){
@@ -731,13 +736,13 @@ async function enoughChips(r,p){
 
 // A player leaves the table between games (time over, or not enough chips).
 // Their page gets "gameEnded" (old and new pages close the room with it).
-function dropFromRematch(r,p,message){
+function dropFromRematch(r,p,message,extra){
   r.players=r.players.filter(x=>x!==p);
   r.pending=r.pending.filter(x=>x!==p);
   if(p.graceTimer){ clearTimeout(p.graceTimer); p.graceTimer=null; }
   r.readyVotes.delete(p.seat);
   (r.rematchLeft||(r.rematchLeft=[])).push({seat:p.seat,name:p.name});
-  io.to(p.id).emit("gameEnded",{message,rematch:true});
+  io.to(p.id).emit("gameEnded",{message,rematch:true,...extra});
   io.sockets.sockets.get(p.id)?.leave(r.code);
   passHost(r);
   io.to(r.code).emit("playerLeft",{name:p.name});
@@ -790,13 +795,17 @@ async function startRematch(r){
   for(;;){
     const seated=[...r.players,...r.pending].filter(q=>!verified.has(q));
     if(seated.length===0) break;
-    const checks=await Promise.all(seated.map(q=>
-      enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"}))));
+    const [checks,sus]=await Promise.all([Promise.all(seated.map(q=>
+      enoughChips(r,q).catch(()=>({ok:false,reason:"CHIPS_UNAVAILABLE"})))),suspensions.read(seated.map(q=>q.userId))]);
     if(rooms[r.code]!==r||!r.roundEnded||r.roundNum!==round){ r.rematchStarting=false; return; }
     seated.forEach((q,i)=>{
       const c=checks[i];
       verified.add(q);
-      if(c.ok||!(r.players.includes(q)||r.pending.includes(q))) return;
+      if(!(r.players.includes(q)||r.pending.includes(q))) return;
+      const a=sus.active.get(q.userId);
+      if(a){ dropFromRematch(r,q,"⛔ "+suspendedAnswer(a).error,{suspended:{category:a.category,until:suspendedAnswer(a).until}}); return; }
+      if(!sus.ok){ dropFromRematch(r,q,"⚠️ Llogaria nuk u verifikua — provo përsëri"); return; }
+      if(c.ok) return;
       dropFromRematch(r,q,c.reason==="NO_CHIPS"?"❌ Nuk ke chips të mjaftueshme për këtë tavolinë":"⚠️ Bilanci nuk u verifikua — provo përsëri");
     });
   }
@@ -807,6 +816,43 @@ async function startRematch(r){
   if(total===0){ deleteRoom(r); return; }
   if(total===1){ goAlone(r); return; }
   startNextRound(r.code);
+}
+
+// Pika 99: the administrator suspended this account just now. A round that is
+// running goes on untouched; a place that only waits for a round is freed now.
+// (The checks before every deal stay: they do not depend on this.)
+async function suspendSeats(userId){
+  const {answer}=await suspensions.of(userId);
+  if(!answer) return;
+  for(const r of Object.values(rooms)){
+    const p=[...r.players,...r.pending].find(x=>x.userId===userId);
+    if(!p||(r.started&&!r.roundEnded&&!r.pending.includes(p))) continue;
+    dropSuspended(r,p,answer);
+    if(rooms[r.code]===r) maybeStartRematch(r);
+  }
+}
+function dropSuspended(r,p,answer){
+  r.readyVotes=r.readyVotes||new Set(); // no game played here yet
+  dropFromRematch(r,p,"⛔ "+answer.error,{suspended:{category:answer.category,until:answer.until}});
+  if(r.players.length+r.pending.length===0) deleteRoom(r); else checkAbandoned(r);
+}
+// Before the first deal: everybody at the table is checked, also who joins
+// meanwhile. → true when the game may start
+async function clearToStart(r){
+  const verified=new Set();
+  for(;;){
+    const seated=r.players.filter(q=>!verified.has(q));
+    if(seated.length===0) return true;
+    const s=await suspensions.read(seated.map(q=>q.userId));
+    if(rooms[r.code]!==r||r.started) return false;
+    if(!s.ok) return false;
+    seated.forEach(q=>{
+      verified.add(q);
+      const a=s.active.get(q.userId);
+      if(a&&r.players.includes(q)) dropSuspended(r,q,suspendedAnswer(a));
+    });
+    if(rooms[r.code]!==r) return false;
+  }
 }
 
 // Only one player is left: the room waits for new players with the same code
@@ -896,13 +942,18 @@ io.on("connection",(socket)=>{
   // Returns the account id, or null after answering the player with an error:
   //   AUTH_REQUIRED    – no/invalid/expired/anonymous session → log in
   //   AUTH_UNAVAILABLE – the check could not be done now → try again
+  //   SUSPENDED        – Pika 99: suspended from online play (reason and end)
   // After the wait, the connection must still be open and not seated anywhere
   // (a rejoin may have seated it meanwhile).
   async function signIn(accessToken,cb){
-    let v;
-    try{ v=await verifyAccount(accessToken); } finally{ joining=false; }
-    if(v.status==="unavailable"){ cb(AUTH_UNAVAILABLE); return null; }
+    let v,sus=null;
+    try{
+      v=await verifyAccount(accessToken);
+      if(v.status==="ok"&&suspensions.enabled) sus=await suspensions.of(v.userId);
+    } finally{ joining=false; }
+    if(v.status==="unavailable"||(sus&&!sus.ok)){ cb(AUTH_UNAVAILABLE); return null; }
     if(v.status!=="ok"){ cb(AUTH_REQUIRED); return null; }
+    if(sus?.answer){ cb(sus.answer); return null; }
     if(!socket.connected) return null;
     if(getRoomBySocket(socket.id)){ cb({error:"Je tashmë në një dhomë"}); return null; }
     return v.userId;
@@ -1024,8 +1075,19 @@ io.on("connection",(socket)=>{
     const p=r.players.find(p=>p.id===socket.id);
     if(!p||p.seat!==r.host) return;
     if(r.players.length<2){socket.emit("error","Duhen të paktën 2 lojtarë");return;}
-    r.dealer=r.host; // the room's creator deals the first round
-    dealRound(code);
+    // the room's creator deals the first round
+    if(!suspensions.enabled){ r.dealer=r.host; dealRound(code); return; }
+    if(r.startChecking) return;
+    r.startChecking=true;
+    return clearToStart(r).then(ok=>{
+      if(rooms[code]!==r||r.started) return;
+      // the creator is still here and still the creator, and there are players
+      const host=r.players.includes(p)&&!p.disconnected&&p.seat===r.host;
+      if(!ok){ if(host) socket.emit("startRefused",{message:AUTH_UNAVAILABLE.error}); return; }
+      if(!host||r.players.length<2) return;
+      r.dealer=r.host;
+      dealRound(code);
+    }).finally(()=>{ r.startChecking=false; });
   });
 
   on("drawDeck",({code})=>{
@@ -1170,12 +1232,15 @@ io.on("connection",(socket)=>{
     const v=await verifyAccount(accessToken);
     if(v.status==="unavailable"){ reply(AUTH_UNAVAILABLE); return; }
     if(v.status!=="ok"){ reply(AUTH_REQUIRED); return; }
+    const sus=suspensions.enabled?await suspensions.of(v.userId):null;
     // after the wait: still connected, the room and the seat still there, not seated elsewhere
     if(!socket.connected) return;
     const r=rooms[code];
     const p=seatOf();
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
     if(!p.userId||p.userId!==v.userId){ reply(SEAT_OTHER_ACCOUNT); return; }
+    // Pika 99: a suspended player comes back only to finish the round they are in
+    if(sus?.answer&&!(r.started&&!r.roundEnded&&!r.pending.includes(p))){ reply(sus.answer); return; }
     if(otherRoom()){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
     // Pika 11: the same seat opened in a second tab (or the old page still alive):
     // the newest page plays, the older one is told and leaves the room's broadcasts.
@@ -1241,9 +1306,11 @@ io.on("connection",(socket)=>{
     if(r.rematchChecking.has(p.seat)) return reply({busy:true});
     r.rematchChecking.add(p.seat);
     const round=r.roundNum;
-    let c;
-    try{ c=await enoughChips(r,p); } finally{ r.rematchChecking?.delete(p.seat); }
+    let c,sus;
+    try{ [c,sus]=await Promise.all([enoughChips(r,p),suspensions.of(p.userId)]); } finally{ r.rematchChecking?.delete(p.seat); }
     if(!rematchOpen(r)||r.roundNum!==round||!r.players.includes(p)) return reply({error:"Loja e re nuk pret më përgjigje."});
+    if(sus.answer) return reply(sus.answer);
+    if(!sus.ok) return reply(AUTH_UNAVAILABLE);
     if(!c.ok) return reply({error:c.reason,need:c.need,balance:c.balance??null});
     r.readyVotes.add(p.seat);
     sendRematch(r);

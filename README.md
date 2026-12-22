@@ -72,7 +72,24 @@ Refuzimet shkruhen në log si `[MONITOR] … "cat":"admin.access"`, pa token, em
 
 `GET /api/admin/monitoring` (Pika 98, `adminMonitoring.js`): lojtarët online dhe tavolinat, vetëm lexim. Përgjigjja ndërtohet
 fushë për fushë: pa letra, radhë, kod dhome, token, id llogarie, adresë ose email. Emrat dhe avatarët lexohen me një pyetje
-për deri 100 llogari dhe mbahen 5 minuta. Kufiri i kërkesave është i njëjti si për `/me` (60 për 5 minuta nga një adresë).
+për deri 100 llogari dhe mbahen 5 minuta. Kufiri i kërkesave është i njëjti si për `/me` (120 për 5 minuta nga një adresë).
+
+### Përdoruesit, pezullimet, raportimet (Pika 99)
+
+Punon vetëm me `ADMIN_MODERATION=1`, pasi të jetë aplikuar migrimi `20261228120000_admin_moderation.sql` (repo i faqes).
+Pa të: këto rrugë kthejnë 503 `NOT_ENABLED` dhe loja nuk bën asnjë kërkesë shtesë.
+
+| Rruga (`/api/admin…`) | Çka bën |
+|---|---|
+| `POST /users/search` | lista: kërkim (emër, email, id), filtër, renditje, faqe. Kërkimi është në trup, jo në adresë |
+| `GET /users/:id`, `/users/:id/games` | detajet private (edhe emaili), lojërat |
+| `POST /users/:id/suspend`, `/unsuspend` | pezullim / zhbllokim, me arsye dhe `requestId` |
+| `GET /sanctions`, `/audit` | pezullimet, historiku administrativ (vetëm lexim) |
+| `GET /reports`, `/reports/:id`, `POST /reports/:id` | raportimet e Pikës 49: statusi dhe shënimi privat |
+
+Masa dhe historiku shkruhen në një transaksion; i njëjti `requestId` pranohet një herë. Masat: 30 për 5 minuta (`ADMIN_ACTION_MAX`).
+`suspensions.js` pyet databazën në krijim, hyrje, kërkim loje, para çdo shpërndarjeje dhe te revanshi. Raundi në zhvillim
+luhet deri në fund si zakonisht (edhe me rilidhje). Nëse pezullimet nuk lexohen dot, loja e re nuk fillon (`AUTH_UNAVAILABLE`).
 
 Rrugët e reja shtohen vetëm brenda `createAdminRouter`, pas `router.use(…requireAdmin…)`.
 
