@@ -20,11 +20,14 @@ const { attachInvites, attachFriendPush } = require("./friendInvite");
 const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
 const { createPush, createOneSignal } = require("./pushNotify");
+const { createAdminRouter } = require("./admin");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
 const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
 app.use(cors({ origin: corsOrigin }));
+// Pika 97: private administration, every route checked by requireAdmin (admin.js)
+app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef }));
 app.use(express.json());
 // Pika 09: error reports from the game in the browser → server log ([MONITOR])
 const clientReports=new ClientReports({report,isAllowedOrigin});
