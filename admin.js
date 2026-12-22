@@ -134,7 +134,9 @@ function createAdminRouter(deps) {
   // Pika 99: accounts, suspensions, reports, audit log (adminModeration.js)
   if (deps.moderation) router.use(createModerationRouter({ ...deps.moderation, report: deps.report, userRef: deps.userRef,
     limiter: new RateLimiter({ max: positive((deps.env || process.env).ADMIN_ACTION_MAX, 30), windowMs: 5 * 60 * 1000 }) }));
-  // ↓ later admin routes (Pika 100) go here, never above router.use(…)
+  // Pika 100: statistics (adminStatistics.js), read-only
+  if (deps.statistics) deps.statistics.mount(router);
+  // ↓ later admin routes go here, never above router.use(…)
 
   router.use((req, res) => res.status(404).json({ error: "NOT_FOUND" }));
   // Errors: no message or stack in the answer
