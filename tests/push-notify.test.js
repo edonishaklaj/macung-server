@@ -19,7 +19,7 @@ function setup(answers = {}, opts = {}) {
 }
 
 test("the six texts match the spec", () => {
-  assert.equal(TEXT.invite("Edonis"), "Edonis të ftoi për një lojë Maçung!");
+  assert.equal(TEXT.invite("Arben"), "Arben të ftoi për një lojë Maçung!");
   assert.equal(TEXT.request("Arbeni"), "Arbeni të dërgoi një kërkesë për shoqëri.");
   assert.equal(TEXT.accept("Valoni"), "Valoni e pranoi kërkesën tënde për shoqëri.");
   assert.equal(TEXT.online("Driloni"), "Driloni sapo hyri online.");
@@ -41,9 +41,9 @@ test("friend events: only what the database confirms, name from the database", a
 
 test("invite: the database decides; link opens the room", async () => {
   const {push, sent} = setup({macung_push_invite: b => b.p_recipient === B});
-  assert.equal(await push.invite(A, B, "Edonis", "ABCDEF"), true);
-  assert.equal(await push.invite(A, C, "Edonis", "ABCDEF"), false);
-  assert.deepEqual(sent, [[[B], "Maçung 🃏", "Edonis të ftoi për një lojë Maçung!", A, "https://www.macung.com/?njoftim=ftese&dhoma=ABCDEF"]]);
+  assert.equal(await push.invite(A, B, "Arben", "ABCDEF"), true);
+  assert.equal(await push.invite(A, C, "Arben", "ABCDEF"), false);
+  assert.deepEqual(sent, [[[B], "Maçung 🃏", "Arben të ftoi për një lojë Maçung!", A, "https://www.macung.com/?njoftim=ftese&dhoma=ABCDEF"]]);
 });
 
 test("came online: quiet after a refresh, friends in the app are skipped", async () => {
@@ -80,14 +80,14 @@ test("database down: nothing sent, nothing thrown", async () => {
 });
 
 test("invite to a friend without the game open → push, still rate limited", async () => {
-  const code = "ABCDEF", room = {players: [{seat: 0, userId: A, name: "Edonis"}], pending: [], host: 0, tableId: 1};
+  const code = "ABCDEF", room = {players: [{seat: 0, userId: A, name: "Arben"}], pending: [], host: 0, tableId: 1};
   const pushes = [];
   const push = {invite: async (...a) => { pushes.push(a); return true; }};
   const presence = {sockets: new Map()}, namespace = {sockets: new Map()};
   const ask = () => new Promise(resolve => attachInvites({connected: true, on: (e, fn) => fn({code, id: B, offset: 0}, resolve)},
     A, {[code]: room}, presence, namespace, () => [B], push));
   assert.equal(await ask(), true);
-  assert.deepEqual(pushes, [[A, B, "Edonis", code]]);
+  assert.deepEqual(pushes, [[A, B, "Arben", code]]);
   assert.equal(await ask(), false, "same friend again within a minute");
   assert.equal(pushes.length, 1);
 });
