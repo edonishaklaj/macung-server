@@ -23,6 +23,7 @@ Frontend-i (React) është në repository-n `edonishaklaj/macung`.
 | `roomCode.js` | Kodet e dhomave |
 | `origins.js` | Faqet e lejuara (CORS) |
 | `admin.js` | API private e administratorit `/api/admin/*` (Pika 97) |
+| `adminMonitoring.js` | Lojtarët online dhe tavolinat për panelin e administratorit (Pika 98) |
 | `monitor.js`, `gameCheck.js`, `clientReports.js` | Monitorimi i gabimeve (Pika 09) |
 | `tests/` | Testet automatike (`tests/helpers/harness.js` nis një server të vërtetë me Supabase të simuluar) |
 | `.github/workflows/ci.yml` | CI në GitHub Actions (Pika 08) |
@@ -68,6 +69,11 @@ Numëruesi `/presence` mbetet edhe për vizitorët.
 | 503 | Supabase nuk u arrit, ose `ADMIN_USER_ID` mungon / nuk është UUID |
 
 Refuzimet shkruhen në log si `[MONITOR] … "cat":"admin.access"`, pa token, email ose adresë.
+
+`GET /api/admin/monitoring` (Pika 98, `adminMonitoring.js`): lojtarët online dhe tavolinat, vetëm lexim. Përgjigjja ndërtohet
+fushë për fushë: pa letra, radhë, kod dhome, token, id llogarie, adresë ose email. Emrat dhe avatarët lexohen me një pyetje
+për deri 100 llogari dhe mbahen 5 minuta. Kufiri i kërkesave është i njëjti si për `/me` (60 për 5 minuta nga një adresë).
+
 Rrugët e reja shtohen vetëm brenda `createAdminRouter`, pas `router.use(…requireAdmin…)`.
 
 ## Shpërndarja online

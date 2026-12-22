@@ -10,7 +10,7 @@ const GUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 
 class Presence {
   constructor({ onChange = () => {}, throttleMs = 2000, maxPerAddress = 30 } = {}) {
-    this.sockets = new Map();   // socket id → { userId, guestId, address }
+    this.sockets = new Map();   // socket id → { userId, guestId, address, at }
     this.perAddress = new Map(); // address → open presence connections
     this.onChange = onChange;
     this.throttleMs = throttleMs;
@@ -26,7 +26,7 @@ class Presence {
     if (n >= this.maxPerAddress) return false;
     this.perAddress.set(address, n + 1);
     const guest = typeof guestId === "string" && GUEST_ID.test(guestId) ? guestId.toLowerCase() : null;
-    this.sockets.set(id, { userId: userId || null, guestId: guest, address });
+    this.sockets.set(id, { userId: userId || null, guestId: guest, address, at: Date.now() });
     this.changed();
     return true;
   }

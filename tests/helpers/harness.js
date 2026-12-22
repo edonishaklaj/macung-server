@@ -42,6 +42,12 @@ function harness(env, { nodeArgs = [] } = {}) {
       // Pika 48: the balance read before a rematch (h.balanceDown = not readable)
       if (req.url.startsWith("/rest/v1/profiles?")) {
         const id = new URL(req.url, "http://x").searchParams.get("id").replace(/^eq\./, "");
+        // Pika 98: names and avatars of many accounts in one query (h.profiles = id → {name, icon})
+        if (id.startsWith("in.(")) {
+          const ids = id.slice(4, -1).split(",");
+          (h.profileReads || (h.profileReads = [])).push(ids);
+          return h.profilesDown ? send.fail(h.profilesDown) : send(ids.filter((x) => h.profiles?.[x]).map((x) => ({ id: x, ...h.profiles[x] })));
+        }
         h.balanceReads = (h.balanceReads || 0) + 1;
         // h.balanceDelay = a slow database (ms); the value is read when it answers
         const answer = () => {

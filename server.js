@@ -21,13 +21,14 @@ const { friendIds, readBalance } = require("./chips");
 const { attachPlayerSafety, attachPublicProfile, blockPeers, rpc: serverRpc } = require("./playerSafety");
 const { createPush, createOneSignal } = require("./pushNotify");
 const { createAdminRouter } = require("./admin");
+const { createMonitoring } = require("./adminMonitoring");
 
 const app = express();
 // B9: only macung.com (and the other game sites) may connect from a browser
 const corsOrigin = (origin, cb) => cb(null, isAllowedOrigin(origin));
 app.use(cors({ origin: corsOrigin }));
 // Pika 97: private administration, every route checked by requireAdmin (admin.js)
-app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef }));
+app.use("/api/admin", createAdminRouter({ verifyAccount, report, userRef, monitoring: () => monitoring() }));
 app.use(express.json());
 // Pika 09: error reports from the game in the browser → server log ([MONITOR])
 const clientReports=new ClientReports({report,isAllowedOrigin});
@@ -1369,6 +1370,8 @@ const presence=new Presence({
   throttleMs:Number(process.env.PRESENCE_THROTTLE_MS)||2000,
   onChange:snap=>presenceNs.emit("online",snap),
 });
+// Pika 98: read by the administrator's panel only, never sent over Socket.IO
+const monitoring=createMonitoring({rooms,presence,tables:TABLES});
 presenceNs.on("connection",async(socket)=>{
   const {token,guest}=socket.handshake.auth||{};
   const userId=typeof token==="string"&&token?await verifyUser(token):null;
