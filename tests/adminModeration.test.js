@@ -140,6 +140,44 @@ test("suspensions cannot be read: no new game, but a round goes on", async () =>
   assert.equal(p.hand.length, 0);
 });
 
+test("suspensions cannot be read: no way back while waiting or between rounds, the round itself always", async () => {
+  const down = (fn) => (fn === "macung_active_sanctions" ? { status: 500 } : null);
+  // a room that has not started
+  const w = h.player("Rj1"), w2 = h.player("Rj2");
+  await enter(w, "createRoom"); await enter(w2, "joinRoom", { code: w.code });
+  h.hook = down;
+  w2.drop(); await until(() => w.saw("playerOffline").length);
+  assert.equal((await w2.back()).code, "AUTH_UNAVAILABLE", "not started");
+  h.hook = null;
+  assert.equal((await w2.rejoin()).error, undefined, "the seat was kept: the next try works");
+
+  const ps = await h.table(2); const [a, b] = ps; const chips = h.total();
+  const q = await h.join(a.code);
+  assert.equal(q.pending, true);
+  await move(ps);
+  h.hook = down;
+  // waiting for the next round: refused, also after a page refresh, and nothing about the game is sent
+  q.drop(); await until(() => a.saw("playerOffline").length);
+  const states = q.saw("gameUpdate").length;
+  assert.equal((await q.back()).code, "AUTH_UNAVAILABLE", "waiting for the next round");
+  assert.equal((await q.refresh()).code, "AUTH_UNAVAILABLE", "waiting, page refresh");
+  assert.equal(q.saw("gameUpdate").length, states);
+  // in the round: reconnect, refresh, the end and the payment as always
+  b.drop(); await until(() => a.saw("playerOffline").length > 1);
+  assert.equal((await b.back()).error, undefined, "reconnect in the round");
+  assert.equal((await b.refresh()).error, undefined, "page refresh in the round");
+  await until(() => b.hand.length >= 14);
+  await surrenderAll(ps, a);
+  await until(() => a.saw("paymentsSettled").length);
+  assert.equal(h.total(), chips, "no chips made or lost");
+  // between rounds
+  b.drop(); await wait(50);
+  assert.equal((await b.back()).code, "AUTH_UNAVAILABLE", "between rounds");
+  h.hook = null;
+  assert.equal((await b.rejoin()).error, undefined, "readable again: back at the table");
+  assert.equal(h.total(), chips);
+});
+
 test("routes: only the administrator; the account is checked for every request", async () => {
   const paths = [["/users/search", {}], [`/users/${OTHER}`], [`/users/${OTHER}/games`], ["/sanctions"], ["/reports"], ["/reports/1"], ["/audit"],
     [`/users/${OTHER}/suspend`, M], [`/users/${OTHER}/unsuspend`, { requestId: rid(), reason: "abc" }], ["/reports/1", { requestId: rid(), note: "abc" }]];
