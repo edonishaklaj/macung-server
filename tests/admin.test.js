@@ -81,7 +81,7 @@ test("every /api/admin path and method is protected, also ones that do not exist
       assert.equal((await call(path, { method })).status, 401, `${method} ${path}`);
       assert.equal((await call(path, { method, token: "t-player" })).status, 403, `${method} ${path}`);
     }
-  const r = await call("/api/admin/users", { token: "t-admin" });
+  const r = await call("/api/admin/nothing", { token: "t-admin" });
   assert.equal(r.status, 404);
   assert.deepEqual(r.body, { error: "NOT_FOUND" });
 });
