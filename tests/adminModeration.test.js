@@ -145,15 +145,20 @@ test("suspensions cannot be read: no way back while waiting or between rounds, t
   // a room that has not started
   const w = h.player("Rj1"), w2 = h.player("Rj2");
   await enter(w, "createRoom"); await enter(w2, "joinRoom", { code: w.code });
+  // (a dropped connection gives this seat up at once, so the page comes back
+  // while the server still has the old connection)
+  const tab = h.player("Rj2"); Object.assign(tab, { code: w2.code, token: w2.token });
   h.hook = down;
-  w2.drop(); await until(() => w.saw("playerOffline").length);
-  assert.equal((await w2.back()).code, "AUTH_UNAVAILABLE", "not started");
+  assert.equal((await tab.rejoin()).code, "AUTH_UNAVAILABLE", "not started");
+  assert.equal(w2.saw("sessionTaken").length, 0, "the seat stays with the old connection");
   h.hook = null;
-  assert.equal((await w2.rejoin()).error, undefined, "the seat was kept: the next try works");
+  assert.equal((await tab.rejoin()).error, undefined, "the next try works");
 
-  const ps = await h.table(2); const [a, b] = ps; const chips = h.total();
+  const ps = await h.table(2); const [a, b] = ps; const two = h.total();
   const q = await h.join(a.code);
   assert.equal(q.pending, true);
+  const chips = h.total(); // with the new account of the third player
+  assert.equal(chips, two + 10000);
   await move(ps);
   h.hook = down;
   // waiting for the next round: refused, also after a page refresh, and nothing about the game is sent
