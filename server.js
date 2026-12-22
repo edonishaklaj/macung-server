@@ -1239,8 +1239,13 @@ io.on("connection",(socket)=>{
     const p=seatOf();
     if(!p){ reply({error:"Nuk je më në këtë dhomë"}); return; }
     if(!p.userId||p.userId!==v.userId){ reply(SEAT_OTHER_ACCOUNT); return; }
-    // Pika 99: a suspended player comes back only to finish the round they are in
-    if(sus?.answer&&!(r.started&&!r.roundEnded&&!r.pending.includes(p))){ reply(sus.answer); return; }
+    // Pika 99: a suspended player comes back only to finish the round they are in.
+    // The same when the suspensions could not be read: the round goes on, but a
+    // player who waits (or is between rounds) tries again. The seat stays as it was.
+    if(sus&&!(r.started&&!r.roundEnded&&!r.pending.includes(p))){
+      if(sus.answer){ reply(sus.answer); return; }
+      if(!sus.ok){ reply(AUTH_UNAVAILABLE); return; }
+    }
     if(otherRoom()){ reply({error:"Je tashmë në një dhomë tjetër"}); return; }
     // Pika 11: the same seat opened in a second tab (or the old page still alive):
     // the newest page plays, the older one is told and leaves the room's broadcasts.
