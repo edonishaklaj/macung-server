@@ -142,19 +142,21 @@ test("suspensions cannot be read: no new game, but a round goes on", async () =>
 
 test("suspensions cannot be read: no way back while waiting or between rounds, the round itself always", async () => {
   const down = (fn) => (fn === "macung_active_sanctions" ? { status: 500 } : null);
-  // a room that has not started
-  const w = h.player("Rj1"), w2 = h.player("Rj2");
+  // a room that has not started: the page opened again while the old one is still there
+  const w = h.player("Rj1"), w2 = h.player("Rj2"), tab = h.player("Rj2");
   await enter(w, "createRoom"); await enter(w2, "joinRoom", { code: w.code });
+  const again = () => tab.emit("rejoinRoom", { code: w2.code, token: w2.token, fresh: true, accessToken: "t-Rj2" });
   h.hook = down;
-  w2.drop(); await until(() => w.saw("playerOffline").length);
-  assert.equal((await w2.back()).code, "AUTH_UNAVAILABLE", "not started");
+  assert.equal((await again()).code, "AUTH_UNAVAILABLE", "not started");
+  assert.equal(w2.saw("sessionTaken").length, 0, "the seat stays as it was");
   h.hook = null;
-  assert.equal((await w2.rejoin()).error, undefined, "the seat was kept: the next try works");
+  assert.equal((await again()).error, undefined, "readable again: the next try works");
+  await until(() => w2.saw("sessionTaken").length);
 
-  const ps = await h.table(2); const [a, b] = ps; const chips = h.total();
+  const ps = await h.table(2); const [a, b] = ps;
   const q = await h.join(a.code);
   assert.equal(q.pending, true);
-  await move(ps);
+  await move(ps); const chips = h.total();
   h.hook = down;
   // waiting for the next round: refused, also after a page refresh, and nothing about the game is sent
   q.drop(); await until(() => a.saw("playerOffline").length);
