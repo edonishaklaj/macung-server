@@ -69,4 +69,15 @@ class Presence {
   }
 }
 
-module.exports = { Presence, GUEST_ID };
+// Accounts online now, the one definition for every administrator view: the
+// game page is open, or a seat at a table is still connected (a page in the
+// background closes only its presence connection). Each account once.
+function onlineAccounts(presence, rooms) {
+  const ids = new Set();
+  for (const s of presence.sockets.values()) if (s.userId) ids.add(s.userId);
+  for (const r of Object.values(rooms))
+    for (const p of [...r.players, ...r.pending]) if (p.userId && !p.disconnected) ids.add(p.userId);
+  return ids;
+}
+
+module.exports = { Presence, GUEST_ID, onlineAccounts };

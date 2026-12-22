@@ -8,6 +8,7 @@
 // it says nothing about the room code or the account and changes when the
 // server restarts.
 const crypto = require("crypto");
+const { onlineAccounts } = require("./presence");
 
 const SUPABASE_URL = process.env.SUPABASE_URL || "https://dswusdqjvifwodedbygg.supabase.co";
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
@@ -107,7 +108,6 @@ function createMonitoring({ rooms, presence, tables, profiles = new ProfileCache
     for (const s of presence.sockets.values()) {
       if (!s.userId) continue;
       const x = person(s.userId);
-      x.connected = true;
       if (s.at && (x.since === null || s.at < x.since)) x.since = s.at; // several tabs: the oldest one still open
     }
     const accounts = people.size;
@@ -122,7 +122,6 @@ function createMonitoring({ rooms, presence, tables, profiles = new ProfileCache
         const st = seatStatus(r, p, pending);
         if (p.userId) {
           const x = person(p.userId);
-          if (!p.disconnected) x.connected = true;
           const mine = st === "surrendered" ? "waiting" : st;
           if (!x.table || RANK[mine] > RANK[x.status]) { x.status = mine; x.table = { id, category: cfg.id }; x.seatName = p.name; }
         }
@@ -139,6 +138,7 @@ function createMonitoring({ rooms, presence, tables, profiles = new ProfileCache
       });
     }
 
+    for (const id of onlineAccounts(presence, rooms)) person(id).connected = true;
     const players = [...people].map(([id, x]) => {
       const prof = profiles.get(id);
       return { id: ref("P", id), name: prof?.name || cleanName(x.seatName), icon: prof?.icon || null,
