@@ -140,6 +140,14 @@ ose ruhet i plotë, ose aspak, edhe nëse serveri vritet në mes. Shumat dhe `op
 - Tarifa e dorëzimit merret si më parë, në çastin e dorëzimit.
 - Testet: `tests/atomicRound.test.js`; me PostgreSQL të vërtetë: `ATOMIC_PG=… MACUNG_SUPABASE=../macung/supabase` (shih skedarin).
 
+## Prova me dorë (lokale, pa llogari reale)
+
+- **Historiku dhe statistikat:** `PGURL=postgres://postgres@localhost:5432/postgres MACUNG=../macung node tools/history/check.js` —
+  raunde online me serverin e vërtetë në një PostgreSQL të përkohshëm: databaza, profili, historiku dhe paneli duhet të përputhen.
+- **Ngarkesa:** `node tools/load/run.js --plan free|starter --players 100` — serveri me CPU dhe RAM të planit të Render-it
+  (Linux me cgroup v1, si root), lojtarë dhe Supabase të rremë. Nis gjithmonë serverin e vet, kurrë atë LIVE.
+- Në logs, `Game history: on` tregon se raundet ruhen; `OFF` se `GAME_HISTORY` nuk është saktësisht `1`.
+
 ## Testet
 
 ```bash
