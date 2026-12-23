@@ -201,7 +201,7 @@ test("CHIPS_ATOMIC=1" + (PG ? " (PostgreSQL)" : ""), { concurrency: PG ? 3 : 4 }
     for (let i = 1; i <= 2; i++) {
       const p = cur(ps, w);
       p.s.emit("surrender", { code: p.code });
-      await until(() => w.saw("playerSurrendered").length === i);
+      await until(() => w.saw("playerSurrendered").length === i && (i === 2 || cur(ps, w) !== p));
     }
     await until(() => w.saw("paymentsSettled").length === 1);
     assert.equal(balance(h, w), 10100);

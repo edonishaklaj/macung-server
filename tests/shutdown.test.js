@@ -131,7 +131,7 @@ test("SIGTERM", { concurrency: 4 }, async (t) => {
       for (let i = 0; i < 2; i++) {
         const p = cur(ps, dealer);
         p.s.emit("surrender", { code: p.code });
-        await until(() => dealer.saw("playerSurrendered").length === i + 1);
+        await until(() => dealer.saw("playerSurrendered").length === i + 1 && cur(ps, dealer) !== p);
         out.push(p);
       }
       return { ps, dealer, out };
@@ -178,8 +178,9 @@ test("SIGTERM", { concurrency: 4 }, async (t) => {
       const p = cur(ps);
       h.balances[h.ids["t-" + p.name]] = 30;
       p.s.emit("surrender", { code: p.code });
-      await until(() => p.saw("balanceUpdate").length === 1);
-      const q = cur(ps, ps.find((x) => x !== p));
+      const other = ps.find((x) => x !== p);
+      await until(() => p.saw("balanceUpdate").length === 1 && cur(ps, other) !== p);
+      const q = cur(ps, other);
       const zero = await h.table(3, 1);
       await move(zero);
       const z = cur(zero);
