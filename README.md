@@ -129,6 +129,14 @@ të nisur: tarifat e dorëzimit, humbësit, fituesin, statistikat dhe historikun
 - Rrëzimi i menjëhershëm (SIGKILL, mungesë memorie, prishje e makinës) nuk mbulohet: çfarë databaza e ka marrë ruhet, pjesa tjetër humbet pa raport.
   P.sh. nëse ndodh pas humbësve dhe para fituesit, fituesi nuk paguhet. Asgjë nuk paguhet dy herë.
 
+## Prova me dorë (lokale, pa llogari reale)
+
+- **Historiku dhe statistikat:** `PGURL=postgres://postgres@localhost:5432/postgres MACUNG=../macung node tools/history/check.js` —
+  raunde online me serverin e vërtetë në një PostgreSQL të përkohshëm: databaza, profili, historiku dhe paneli duhet të përputhen.
+- **Ngarkesa:** `node tools/load/run.js --plan free|starter --players 100` — serveri me CPU dhe RAM të planit të Render-it
+  (Linux me cgroup v1, si root), lojtarë dhe Supabase të rremë. Nis gjithmonë serverin e vet, kurrë atë LIVE.
+- Në logs, `Game history: on` tregon se raundet ruhen; `OFF` se `GAME_HISTORY` nuk është saktësisht `1`.
+
 ## Testet
 
 ```bash
