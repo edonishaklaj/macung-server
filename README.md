@@ -25,6 +25,7 @@ Frontend-i (React) është në repository-n `edonishaklaj/macung`.
 | `admin.js` | API private e administratorit `/api/admin/*` (Pika 97) |
 | `adminMonitoring.js` | Lojtarët online dhe tavolinat për panelin e administratorit (Pika 98) |
 | `adminStatistics.js` | Statistikat e platformës dhe eksporti CSV, vetëm lexim (Pika 100) |
+| `shutdown.js` | Mbyllja e sigurt: përfundon pagesat, statistikat dhe historikun e nisur para se serveri të ndalet |
 | `monitor.js`, `gameCheck.js`, `clientReports.js` | Monitorimi i gabimeve (Pika 09) |
 | `tests/` | Testet automatike (`tests/helpers/harness.js` nis një server të vërtetë me Supabase të simuluar) |
 | `.github/workflows/ci.yml` | CI në GitHub Actions (Pika 08) |
@@ -115,6 +116,18 @@ Serveri i shpërndan kartat menjëherë si më parë (të njëjtat karta, rendit
 (`(lojtarë×14+1)×DEAL_STEP_MS + DEAL_TAIL_MS`, parazgjedhur 120 ms dhe 600 ms: 4,08 / 5,76 / 7,44 s për 2/3/4 lojtarë);
 pas lëvizjes së parë ose pas kësaj kohe është `null`. Vetëm radha e parë e raundit (`scheduleAutoMove`) pret këtë kohë,
 pastaj vlejnë kohët e zakonshme. `DEAL_STEP_MS=0` e çaktivizon. Faqet e vjetra e injorojnë fushën dhe luajnë si më parë.
+
+## Mbyllja e sigurt
+
+Në SIGTERM (deploy, rinisje) serveri nuk pranon më lidhje, lëvizje, dorëzime, dalje apo raunde të reja, dhe pret çdo ruajtje
+të nisur: tarifat e dorëzimit, humbësit, fituesin, statistikat dhe historikun. Pastaj mbyllet (kod 0); pa punë të hapur, menjëherë.
+
+- Pret më së shumti `SHUTDOWN_MS` (25000). Duhet të jetë nën kohën që jep Render (30 s). Çfarë mbetet raportohet `shutdown.unfinished` (kod 1).
+- Raundi që po luhet anulohet (tavolinat janë vetëm në kujtesë): askush nuk paguan, nuk hyn në statistika/historik dhe lojtarët njoftohen (`gameEnded`).
+  Tarifa e dorëzimit që databaza e ka konfirmuar kthehet një herë, me `op` të vetin `<dhoma>-<raundi>-r-<vendi>`. Nëse rezultati i saj është `unknown`, nuk kthehet asgjë: raport CRITICAL.
+- Render duhet ta nisë me `node server.js` (si tani). Me `npm start` sinjali nuk arrin te serveri.
+- Rrëzimi i menjëhershëm (SIGKILL, mungesë memorie, prishje e makinës) nuk mbulohet: çfarë databaza e ka marrë ruhet, pjesa tjetër humbet pa raport.
+  P.sh. nëse ndodh pas humbësve dhe para fituesit, fituesi nuk paguhet. Asgjë nuk paguhet dy herë.
 
 ## Testet
 

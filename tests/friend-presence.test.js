@@ -47,7 +47,10 @@ test("presence namespace uses the caller JWT, keeps the public event anonymous",
   }
   await tab("t-B");
   const a=await tab("t-A");
-  const result=await a.timeout(3000).emitWithAck("friendStatus",0);
+  // The public count may reach this page while its account is still being
+  // checked; questions are answered only after that, so ask until then.
+  let result;
+  for(let i=0;!result&&i<20;i++) result=await a.timeout(300).emitWithAck("friendStatus",0).catch(()=>null);
   assert.deepEqual(request,{auth:"Bearer t-A",body:{p_offset:0}});
   assert.deepEqual(result,[{id:h.ids["t-B"],status:"online"}]);
 });
