@@ -1529,4 +1529,8 @@ const watchdog=setInterval(()=>watchRooms(rooms,{turnMs:Math.max(TURN_TIMEOUT_MS
 if(watchdog.unref) watchdog.unref();
 
 const PORT=process.env.PORT||3001;
-server.listen(PORT,()=>console.log(`Macung server on port ${PORT}`));
+server.listen(PORT,()=>{
+  console.log(`Macung server on port ${PORT}`);
+  // Only exactly "1" turns it on; without this line a wrong value looks like "nobody played"
+  console.log(`Game history: ${process.env.GAME_HISTORY==="1"?"on":"OFF (GAME_HISTORY is not 1)"}`);
+});
