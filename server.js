@@ -4,7 +4,7 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 const crypto = require("crypto");
 const { isKent, isMacung } = require("./handCheck");
-const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory } = require("./chips");
+const { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory, settleRoundOnce, ATOMIC, HISTORY } = require("./chips");
 const { buildGameRecord } = require("./gameHistory");
 const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
@@ -427,18 +427,16 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
   // what was really taken from accounts (guests and empty balances pay 0), so
   // no chips are created from nothing. Surrendered players were charged when
   // they surrendered.
-  const taken=[];
-  const loserSeats=[];   // same order as `taken`
+  const loserSeats=[];   // paid = the surrender fee, taken when they surrendered
   const winner=r.players.find(x=>x.seat===winnerSeat);
   r.players.forEach(x=>{
     if(x.seat===winnerSeat) return;
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:r.surrendered.has(x.seat)?"surrender":"loss"});
-    if(r.surrendered.has(x.seat)) taken.push(r.surrenderDebits[x.seat]||Promise.resolve({status:"skipped",debited:0}));
-    else taken.push(chargeAccount(x, val, opId(r,r.roundNum,"l",x.seat)));
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,...(r.surrendered.has(x.seat)
+      ?{outcome:"surrender",amount:r.surrenderFees[x.seat]||0,paid:r.surrenderDebits[x.seat]||Promise.resolve({status:"skipped",debited:0})}
+      :{outcome:"loss",amount:val,player:x,op:opId(r,r.roundNum,"l",x.seat)})});
   });
   leavers.forEach(x=>{
-    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:"left"});
-    taken.push(chargeAccount(x, leaverVal, opId(r,r.roundNum,"x",x.seat)));
+    loserSeats.push({seat:x.seat,account:!!x.userId,userId:x.userId,name:x.name,outcome:"left",amount:leaverVal,player:x,op:opId(r,r.roundNum,"x",x.seat)});
   });
   // A36: a player who surrendered and then left the room already paid the fee;
   // it still goes to the winner (it is part of surrenderPot above)
@@ -446,8 +444,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
     if(seat===winnerSeat||!r.surrendered.has(seat)||r.players.some(p=>p.seat===seat)) return;
     // Pika 06: their loss is still saved in their stats (once); the seat is
     // left out of the amounts on screen (someone else may sit there now)
-    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null,name:r.surrenderNames?.[seat],outcome:"surrender"});
-    taken.push(r.surrenderDebits[seat]);
+    loserSeats.push({seat,account:false,userId:r.surrenderUsers?.[seat]||null,name:r.surrenderNames?.[seat],outcome:"surrender",amount:r.surrenderFees[seat]||0,paid:r.surrenderDebits[seat]});
   });
   r.leavers=[];
   const code=r.code, roundNum=r.roundNum;
@@ -456,8 +453,57 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
   const hist={gameId:`${r.uid}-${roundNum}`,tableId:table.id,fees:{surrender:table.surrender,kent:table.kent,macung:table.macung},
     startedAt:r.dealAt||null,endedAt:Date.now(),winType:info.type||"surrender",winnerSeat,winnerHand:info.winnerHand||[],
     winnerName:winner?.name,winnerUser:winner?.userId||null};
+  // each loser's charge: starts now, or is the surrender fee from before
+  const takeAll=()=>Promise.all(loserSeats.map(x=>x.paid||chargeAccount(x.player,x.amount,x.op)));
+  // Pika 53: the round for the history, with the amounts that really moved
+  const historyOf=(won,amounts)=>buildGameRecord({...hist,participants:[
+    {seat:winnerSeat,name:hist.winnerName,userId:hist.winnerUser,outcome:"win",delta:won},
+    ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
+  ]});
+  // The result screen first shows the table amounts (payments); this sends
+  // what really moved: the winner's real gain and each account loser's real
+  // loss. Guests' amounts are only on their screen, so they're left out.
+  const confirmed=(won,amounts)=>{
+    const real={[winnerSeat]:won};
+    loserSeats.forEach((x,i)=>{ if(x.account) real[x.seat]=-amounts[i]; });
+    // Only guests at the table → no account money moved; the table amounts stay
+    if(!winner?.userId&&!loserSeats.some(x=>x.account)) return;
+    // Korrigjimi 01: kept so a player who comes back after the round (and
+    // missed this event) gets the confirmed amounts too
+    r.lastSettled={roundNum,payments:real};
+    io.to(code).emit("paymentsSettled",r.lastSettled);
+  };
+  // CHIPS_ATOMIC=1: the whole round in one database transaction (chips.js).
+  // → false: the database doesn't have it yet, nothing was saved: pay step by step
+  const settleAtOnce=async()=>{
+    // a surrender fee still being saved is waited for; whatever its answer was,
+    // the database reads what it really saved (or takes it now, once)
+    await Promise.all(loserSeats.map(x=>x.paid));
+    if(!hist.winnerUser&&!loserSeats.some(x=>x.userId)) return true; // only guests: nothing to save
+    const all=[{seat:winnerSeat,userId:hist.winnerUser,outcome:"win",amount:0},...loserSeats];
+    const res=await settleRoundOnce(hist.gameId,all.map(x=>({seat:x.seat,user_id:x.userId||null,outcome:x.outcome,amount:x.amount})),
+      historyOf(0,loserSeats.map(()=>0)));
+    const where={op:hist.gameId,room:roomRef(code),round:roundNum,kind:"round",result:res.status};
+    if(res.status==="missing"){ report("CRITICAL","chips.config","CHIPS_ATOMIC=1 but settle_online_round is not in the database — round paid step by step",where); return false; }
+    if(res.status==="skipped") return true; // no database configured (local development)
+    if(res.status==="unknown") report("CRITICAL","chips.unknown","UNKNOWN: the round may or may not be saved (all of it or nothing) — check online_round_settlements before any fix",where);
+    if(res.status==="failed") report("CRITICAL","chips.unpaid","UNPAID: the round surely was not saved — nobody was charged, only surrender fees were taken before",where);
+    if(res.status!=="ok") return true;
+    const [w,...losers]=res.players;
+    [winner,...loserSeats.map(x=>x.player)].forEach((p,i)=>{
+      const balance=res.players[i].balance;
+      if(!p||!Number.isInteger(balance)) return;
+      if(balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
+      sendBalance(p,balance);
+    });
+    confirmed(w.delta,losers.map(x=>-x.delta));
+    if(HISTORY&&hist.winnerUser) push.rewards([hist.winnerUser]);
+    return true;
+  };
+  const steps=ATOMIC?settleAtOnce().then(done=>done?null:takeAll()):takeAll();
   // Pika 48: a rematch reads the balances only after this round is paid
-  r.settling=shutdown.track(Promise.all(taken).then(async results=>{
+  r.settling=shutdown.track(steps.then(async results=>{
+    if(!results) return; // saved in one transaction
     // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
     // (surely not taken) or is unknown (may be taken) is reported for a check;
     // the winner gets only what was surely taken.
@@ -486,24 +532,11 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
     if(winner?.userId) stat(winner.userId, true, won, winnerSeat);
     loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i], x.seat); });
     // Pika 53: the same confirmed amounts go to each player's history (once per round)
-    const record=buildGameRecord({...hist,participants:[
-      {seat:winnerSeat,name:hist.winnerName,userId:hist.winnerUser,outcome:"win",delta:won},
-      ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
-    ]});
+    const record=historyOf(won,amounts);
     // Pika 92: a reached goal → «Një shpërblim i ri po të pret» (once per goal)
     if(record) shutdown.track(recordGameHistory(record),{kind:"history",room:roomRef(code),round:roundNum}).then(st=>{ if(st==="ok"&&hist.winnerUser) push.rewards([hist.winnerUser]); });
-    // The result screen first shows the table amounts (payments); this sends
-    // what really moved: the winner's real gain and each account loser's real
-    // loss. Guests' amounts are only on their screen, so they're left out.
-    const real={[winnerSeat]:won};
-    loserSeats.forEach((x,i)=>{ if(x.account) real[x.seat]=-amounts[i]; });
-    // Only guests at the table → no account money moved; the table amounts stay
-    if(!winner?.userId&&!loserSeats.some(x=>x.account)) return;
-    // Korrigjimi 01: kept so a player who comes back after the round (and
-    // missed this event) gets the confirmed amounts too
-    r.lastSettled={roundNum,payments:real};
-    io.to(code).emit("paymentsSettled",r.lastSettled);
-  }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)})),{kind:"round",room:roomRef(code),round:roundNum});
+    confirmed(won,amounts);
+  }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)})),{kind:"round",op:hist.gameId,room:roomRef(code),round:roundNum});
   r.roundEnded=true;
   r.phase="ended";
   return payments;

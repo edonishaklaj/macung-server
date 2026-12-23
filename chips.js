@@ -82,16 +82,21 @@ const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const RETRY_DELAYS = String(process.env.CHIPS_RETRY_MS || "300,1000,3000").split(",").map(Number);
 const TIMEOUT_MS = Number(process.env.CHIPS_TIMEOUT_MS) || 15000;
 const IDEMPOTENT = process.env.CHIPS_IDEMPOTENT === "1";
+// The whole round in one database transaction (settle_online_round). It uses the
+// saved operations, so it only works together with CHIPS_IDEMPOTENT=1.
+const ATOMIC = process.env.CHIPS_ATOMIC === "1" && IDEMPOTENT;
+if (process.env.CHIPS_ATOMIC === "1" && !IDEMPOTENT) report("ERROR", "chips.config", "CHIPS_ATOMIC=1 needs CHIPS_IDEMPOTENT=1 — ignored, rounds are paid step by step", {});
 
 function classifyStatus(status) {
   if (status === 408 || status >= 500) return "unknown";
   return "failed"; // 4xx: refused, nothing saved (429 = not processed, may try again)
 }
 
-async function callRpc(name, body, fetchFn, label, op) {
-  const idem = IDEMPOTENT && !!op;
-  const fn = idem ? name + "_once" : name;
-  const payload = idem ? { p_op: op, ...body } : body;
+// once: the function itself is safe to repeat (its own id is in the body)
+async function callRpc(name, body, fetchFn, label, op, once = false) {
+  const idem = once || (IDEMPOTENT && !!op);
+  const fn = idem && !once ? name + "_once" : name;
+  const payload = idem && !once ? { p_op: op, ...body } : body;
   let lastStatus, sawUnknown = false;
   for (let attempt = 0; ; attempt++) {
     let state, retry = false;
@@ -129,7 +134,7 @@ async function callRpc(name, body, fetchFn, label, op) {
       const status = sawUnknown ? "unknown" : "failed";
       // Pika 09: chips/stats change not confirmed, even after trying again
       report("ERROR", "db.rpc", `database call ${status}: ${name}`, { rpc: name, attempts: attempt + 1, status: lastStatus, result: status, op });
-      return { status, data: null, op };
+      return { status, data: null, op, code: lastStatus };
     }
     report("WARNING", "db.retry", `database call retried: ${name}`, { rpc: name, status: lastStatus, op });
     await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
@@ -173,6 +178,22 @@ async function recordOnlineRound(userId, won, amount, fetchFn = fetch, op) {
   return (await callRpc("record_online_round", body, fetchFn, "recordOnlineRound", op)).status;
 }
 
+// Pays one finished round in ONE database transaction (CHIPS_ATOMIC=1, after the
+// migration 20261230120000_settle_online_round.sql): all of it or nothing, once
+// per round. players = [{seat, user_id|null, outcome, amount}], history = the body
+// of macung_record_game or null. Returns {status, players: [{seat, delta, balance}]};
+// "missing" = the database doesn't have the function yet (nothing was saved).
+async function settleRoundOnce(roundId, players, history, fetchFn = fetch) {
+  if (!SERVICE_KEY) return { status: "skipped", players: null };
+  const h = history && HISTORY ? { played_at: history.p_played_at, duration_s: history.p_duration_s, table_id: history.p_table_id,
+    player_count: history.p_player_count, win_type: history.p_win_type, details: history.p_details } : null;
+  const out = await callRpc("settle_online_round", { p_round: roundId, p_players: players, p_history: h }, fetchFn, "settleRound", roundId, true);
+  if (out.status !== "ok") return { status: out.status === "failed" && out.code === 404 ? "missing" : out.status, players: null };
+  const list = out.data?.players;
+  const good = Array.isArray(list) && list.length === players.length && list.every((x, i) => x?.seat === players[i].seat && Number.isInteger(x.delta));
+  return good ? { status: "ok", players: list } : { status: "unknown", players: null };
+}
+
 // Pika 53: saves one finished round in the players' history (only with
 // GAME_HISTORY=1, after the migration 20261220120000_game_history.sql is
 // applied). The database keeps each (game, account) once, so a repeat is
@@ -205,7 +226,7 @@ async function recordGameHistory(body, fetchFn = fetch) {
   }
 }
 
-module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory };
+module.exports = { verifyUser, verifyAccount, applyChips, debitChips, recordOnlineRound, recordGameHistory, settleRoundOnce, ATOMIC, HISTORY };
 
 // Use the caller's JWT for the scoped friends RPC, never the server key as
 // the bearer. No profile response or credential is logged.
