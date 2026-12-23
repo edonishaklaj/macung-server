@@ -5,7 +5,7 @@ const { URL_, FROM, COUNT, RAMP_MS, ROUND_MS } = process.env;
 const rnd = (a, b) => a + Math.random() * (b - a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let m = fresh();
-function fresh() { return { move: [], join: [], back: [], rounds: 0, lost: 0, failed: 0, timeouts: 0 }; }
+function fresh() { return { move: [], join: [], back: [], rounds: 0, lost: 0, failed: 0, timeouts: 0, why: [] }; }
 const players = [];
 
 function player(n) {
@@ -17,8 +17,8 @@ function player(n) {
     s.on("connect", ok); s.on("connect_error", no);
     s.on("disconnect", () => { if (!p.dropped) m.lost++; });
     s.on("yourHand", (d) => (p.hand = d.hand));
-    s.on("gameUpdate", (d) => { p.state = d; turn(p); });
-    s.on("gameFinished", () => { if (p.seat === 0) m.rounds++; setTimeout(() => s.emit("rematchAccept", { code: p.code }, () => {}), rnd(1000, 4000)); });
+    s.on("gameUpdate", (d) => { p.state = d; p.lastEnd = false; turn(p); });
+    s.on("gameFinished", () => { p.lastEnd = true; if (p.seat === 0) m.rounds++; setTimeout(() => s.emit("rematchAccept", { code: p.code }, () => {}), rnd(1000, 4000)); });
   });
   p.ask = (ev, body) => Promise.race([new Promise((r) => p.s.emit(ev, body, r)), wait(60000).then(() => ({ error: "timeout" }))]);
   p.drop = () => { p.dropped = true; clearTimeout(p.timer); p.timer = null; p.s.io.engine?.close(); p.seen.io.engine?.close(); };
@@ -67,6 +67,7 @@ async function reconnect(share) {
   out.forEach((p) => p.drop());
   await wait(1000);
   await Promise.all(out.map(async (p) => {
+    let why;
     await wait(rnd(0, 1000)); // like the page: the first retry after 0.5–1.5 s
     const at = Date.now();
     for (let i = 0; i < 6; i++) {
@@ -75,9 +76,9 @@ async function reconnect(share) {
         const r = await p.ask("rejoinRoom", { code: p.code, token: p.seatToken, accessToken: p.token });
         if (r.error) throw new Error(r.error);
         m.back.push(Date.now() - at); return;
-      } catch { p.s.close(); p.seen.close(); await wait(rnd(1000, 3000)); }
+      } catch (e) { why = e.message; p.s.close(); p.seen.close(); await wait(rnd(1000, 3000)); }
     }
-    m.failed++;
+    m.failed++; m.why.push(`${why} (${p.state?.phase}, was ${p.lastEnd ? "after a round" : "in a round"})`);
   }));
 }
 process.on("message", async (x) => {

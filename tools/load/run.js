@@ -72,7 +72,7 @@ const reply = (c, key) => new Promise((r) => { const f = (x) => { if (key in x) 
   for (const share of [0.25, 1]) {
     const back = await phase(() => cap(Promise.all(kids.map((c) => { const p = reply(c, "done"); c.send({ drop: share }); return p; })), 60000));
     m = await take(); db = await count();
-    out[share === 1 ? "reconnectAll" : "reconnect25"] = { all: back.r, returned: m.back.length, failed: m.failed, seconds: Math.round(back.s), cpuPct: back.cpuPct, p50: q(m.back, 0.5), p95: q(m.back, 0.95), max: q(m.back, 1), dbPeak: sum(db) };
+    out[share === 1 ? "reconnectAll" : "reconnect25"] = { all: back.r, returned: m.back.length, failed: m.failed, why: [...new Set(m.why)], seconds: Math.round(back.s), cpuPct: back.cpuPct, p50: q(m.back, 0.5), p95: q(m.back, 0.95), max: q(m.back, 1), dbPeak: sum(db) };
     await wait(3000); await take();
   }
   clearInterval(ram);
