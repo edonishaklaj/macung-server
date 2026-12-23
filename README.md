@@ -129,6 +129,17 @@ të nisur: tarifat e dorëzimit, humbësit, fituesin, statistikat dhe historikun
 - Rrëzimi i menjëhershëm (SIGKILL, mungesë memorie, prishje e makinës) nuk mbulohet: çfarë databaza e ka marrë ruhet, pjesa tjetër humbet pa raport.
   P.sh. nëse ndodh pas humbësve dhe para fituesit, fituesi nuk paguhet. Asgjë nuk paguhet dy herë.
 
+## Pagesa e raundit në një hap (`CHIPS_ATOMIC`)
+
+E fikur, nëse mungon. Me `CHIPS_IDEMPOTENT=1` **dhe** `CHIPS_ATOMIC=1` (pas migrimeve `20261214120000` dhe `20261230120000` në repon e faqes)
+i gjithë raundi (humbësit, ata që dolën, fituesi, statistikat, historiku) shkon te databaza si një thirrje e vetme, `settle_online_round`:
+ose ruhet i plotë, ose aspak, edhe nëse serveri vritet në mes. Shumat dhe `op`-et janë të njëjta si në pagesën hap pas hapi.
+
+- Përgjigje e humbur → e njëjta thirrje përsëritet; raundi ruhet një herë. Pa përgjigje fare → `chips.unknown` me `kind: round`.
+- Funksioni mungon në databazë → raport `chips.config`, raundi paguhet hap pas hapi.
+- Tarifa e dorëzimit merret si më parë, në çastin e dorëzimit.
+- Testet: `tests/atomicRound.test.js`; me PostgreSQL të vërtetë: `ATOMIC_PG=… MACUNG_SUPABASE=../macung/supabase` (shih skedarin).
+
 ## Testet
 
 ```bash

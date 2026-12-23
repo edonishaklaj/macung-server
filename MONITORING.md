@@ -31,6 +31,8 @@ Render i ruan logjet për kohë të kufizuar (sipas planit; në planin aktual rr
 | `chips.unpaid` | CRITICAL | fituesi **me siguri** nuk i mori chips (`result: failed`) → rregullim me dorë **një herë** |
 | `chips.unknown` | CRITICAL | pagesa (`kind: credit`) ose tërheqja (`kind: debit`) **mund** të jetë ruajtur → **mos e rregullo** pa kontrolluar `op` në databazë |
 | `chips.not_charged` | ERROR | humbësit me siguri nuk iu morën chips (databaza refuzoi) |
+| `chips.unknown` + `kind: round` | CRITICAL | (`CHIPS_ATOMIC=1`) raundi u ruajt i plotë ose aspak: shih `online_round_settlements` me `round_id` = `op` |
+| `chips.config` | CRITICAL/ERROR | `CHIPS_ATOMIC=1` pa migrimin ose pa `CHIPS_IDEMPOTENT=1` → raundet paguhen hap pas hapi |
 | `chips.double` | CRITICAL | u tentua të paguhej i njëjti raund 2 herë — e dyta u ndal |
 | `chips.negative` | CRITICAL | bilanc negativ |
 | `game.stuck` | CRITICAL | raund pa lëvizje më gjatë se kohëmatësit + 30 s |

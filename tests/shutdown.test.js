@@ -6,6 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("path");
 const { harness, wait, until, cur, move } = require("./helpers/harness");
+const { upToWin } = require("./helpers/roundEnd");
 
 const ANY = ["--require", path.join(__dirname, "helpers", "anyHandWins.js")];
 const base = { GAME_HISTORY: "1", CHIPS_RETRY_MS: "50,100,200", RECONNECT_GRACE_MS: "400", OFFLINE_TURN_MS: "60000" };
@@ -21,23 +22,6 @@ const saved = (h, fn) => h.rpc.filter((x) => x.fn === fn && !x.failed && !x.repl
 const cats = (h, cat) => h.reports().filter((r) => r.cat === cat);
 const once = (fn) => fn.replace(/_once$/, "");
 
-// Table 1 (surrender 50, Kent 100), 4 accounts: one surrenders, one leaves,
-// one wins with Kent, the dealer loses → the winner gets 50 + 100 + 100.
-async function upToWin(h) {
-  const ps = await h.table(4, 1);
-  const dealer = cur(ps);
-  await move(ps);
-  const quitter = cur(ps, dealer);
-  quitter.s.emit("surrender", { code: quitter.code });
-  await until(() => dealer.saw("playerSurrendered").length === 1 && cur(ps, dealer) !== quitter);
-  const leaver = cur(ps, dealer);
-  leaver.leave();
-  await until(() => dealer.saw("playerLeft").length === 1 && cur(ps, dealer) !== leaver);
-  const winner = cur(ps, dealer);
-  winner.s.emit("drawDeck", { code: winner.code });
-  await until(() => winner.state.phase === "discard");
-  return { ps, dealer, quitter, leaver, winner, win: () => winner.s.emit("finishGame", { code: winner.code, type: "kent" }) };
-}
 // Stops the server when the database has received the first call of this phase
 function stopAt(h, match, signal, how = { delay: 500 }) {
   let hit = false;

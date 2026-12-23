@@ -82,7 +82,8 @@ function harness(env, { nodeArgs = [] } = {}) {
       const fn = req.url.split("/").pop();
       if (fn === "macung_list_friends" && h.friendPage) return send(h.friendPage(req.headers.authorization,b));
       const how = (h.hook && h.hook(fn, b)) || {};
-      setTimeout(() => answer(fn, b, how, send), how.delay || 0);
+      // how.lose = the request never reaches the database
+      setTimeout(() => (how.lose ? res.destroy() : h.database ? real(fn, b, how, send) : answer(fn, b, how, send)), how.delay || 0);
     });
   });
   // Test sessions only (no real account): "t-…" = a signed-in account,
@@ -100,15 +101,65 @@ function harness(env, { nodeArgs = [] } = {}) {
       return send.fail(401);
     }, h.authDelay || 0);
   }
+  // h.database(fn, body) → {status, data}: a real test database instead of the
+  // fake one below (atomicRound.test.js with ATOMIC_PG)
+  async function real(fn, b, how, send) {
+    if (how.status) return send.fail(how.status);
+    const { status, data } = await h.database(fn, b);
+    h.rpc.push({ fn, body: b, status });
+    if (status !== 200) return send.fail(status);
+    return how.after ? send.fail(how.after) : how.drop ? send.res.destroy() : send(data);
+  }
   // Like the SQL functions: never below 0, a failed call changes nothing.
   // Korrigjimi 01: how.after = the change IS saved, then that error status is
   // answered; how.drop = saved, then the connection is cut (answer lost).
   // *_once functions (CHIPS_IDEMPOTENT=1) save each p_op once, like the
   // migration 20261214120000_chips_idempotency.sql; h.ops = stored answers.
   h.ops = {};
+  // CHIPS_ATOMIC=1: like settle_online_round() in 20261230120000 (the SQL itself
+  // is tested on PostgreSQL). All in one step; every inner step is also written
+  // to h.rpc, so the same checks work for both ways of paying.
+  h.settled = {};
+  function settle({ p_round, p_players, p_history }) {
+    const req = JSON.stringify([p_players, p_history]);
+    if (h.settled[p_round]) return h.settled[p_round].req === req ? { ...h.settled[p_round].out, replayed: true } : null;
+    const step = (fn, kind, x, body, change) => {
+      const p_op = `${p_round}-${kind}-${x.seat}`;
+      if (!h.ops[p_op]) { h.ops[p_op] = change(); h.rpc.push({ fn, body: { p_op, p_user: x.user_id, ...body } }); }
+      return h.ops[p_op];
+    };
+    const take = (x) => {
+      if (!x.user_id || !(x.amount > 0)) return { debited: 0, balance: null };
+      return step("debit_online_chips", { surrender: "s", loss: "l", left: "x" }[x.outcome], x, { p_amount: x.amount }, () => {
+        const debited = Math.min(h.balances[x.user_id] || 0, x.amount);
+        h.balances[x.user_id] -= debited;
+        return { debited, balance: h.balances[x.user_id] };
+      });
+    };
+    const out = p_players.map((x) => { const t = x.outcome === "win" ? null : take(x); return { seat: x.seat, delta: t ? 0 - t.debited || 0 : 0, balance: x.outcome === "surrender" ? null : t?.balance ?? null }; });
+    const due = 0 - out.reduce((a, x) => a + x.delta, 0) || 0, w = p_players.findIndex((x) => x.outcome === "win"), W = p_players[w];
+    out[w].delta = due;
+    if (W.user_id && due > 0) out[w].balance = step("apply_online_chips", "w", W, { p_delta: due }, () => ({ balance: (h.balances[W.user_id] += due) })).balance;
+    p_players.forEach((x, i) => { if (x.user_id) step("record_online_round", "t", x, { p_won: i === w, p_amount: Math.abs(out[i].delta) }, () => ({ recorded: true })); });
+    if (p_history) {
+      const { details: d, ...rest } = p_history;
+      h.rpc.push({ fn: "macung_record_game", body: { p_game_id: p_round, ...Object.fromEntries(Object.entries(rest).map(([k, v]) => ["p_" + k, v])),
+        p_details: { ...d, participants: d.participants.map((x, i) => ({ ...x, delta: out[i].delta })) },
+        p_rows: p_players.map((x, i) => ({ user_id: x.user_id, outcome: x.outcome, chips_delta: out[i].delta })).filter((x) => x.user_id) } });
+    }
+    h.settled[p_round] = { req, out: { replayed: false, players: out } };
+    return h.settled[p_round].out;
+  }
   function answer(fn, b, how, send) {
     const once = fn.endsWith("_once");
     const base = once ? fn.slice(0, -5) : fn;
+    if (fn === "settle_online_round") {
+      if (how.status) { h.rpc.push({ fn, body: b, failed: how.status }); return send.fail(how.status); }
+      const out = settle(b);
+      h.rpc.push({ fn, body: b, ...(out?.replayed ? { replayed: true } : {}) });
+      if (!out) return send.fail(400);
+      return how.after ? send.fail(how.after) : how.drop ? send.res.destroy() : send(out);
+    }
     if (how.status) { h.rpc.push({ fn: base, body: b, failed: how.status }); return send.fail(how.status); }
     let out;
     if (once && h.ops[b.p_op]) { out = { ...h.ops[b.p_op], replayed: true }; h.rpc.push({ fn: base, body: b, replayed: true }); }
