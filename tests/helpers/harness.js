@@ -16,6 +16,20 @@ async function until(fn, ms = 4000) {
   while (!fn()) { if (Date.now() - t0 > ms) throw new Error("timeout: " + fn); await wait(10); }
 }
 
+// A free port for a test server. Below 32768: above it the system gives ports
+// to outgoing connections, which could take it before the server starts. Checked
+// first, because on a port another test file uses the players met the wrong server.
+const freePort = async () => {
+  for (;;) {
+    const port = 10000 + Math.floor(Math.random() * 22000);
+    const free = await new Promise((resolve) => {
+      const s = http.createServer().on("error", () => resolve(false));
+      s.listen(port, () => s.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
+};
+
 function harness(env, { nodeArgs = [] } = {}) {
   // Pika 06: rpc = every database call the server made (test accounts only);
   // opening = starting balance per token; hook(fn, body) may answer
@@ -136,7 +150,7 @@ function harness(env, { nodeArgs = [] } = {}) {
   // Also used to start a new server (new process, same database) after a stop
   h.boot = async () => {
     const from = h.logs.length;
-    const port = 4100 + Math.floor(Math.random() * 800);
+    const port = await freePort();
     h.URL = `http://127.0.0.1:${port}`;
     h.server = spawn(process.execPath, [...nodeArgs, path.join(__dirname, "..", "..", "server.js")], {
       env: { ...process.env, PORT: String(port), SUPABASE_URL: `http://127.0.0.1:${supa.address().port}`,
@@ -146,7 +160,8 @@ function harness(env, { nodeArgs = [] } = {}) {
     h.server.stdout.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     h.server.stderr.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     h.exited = new Promise((r) => h.server.on("exit", (code, signal) => r({ code, signal })));
-    await until(() => h.logs.slice(from).some((l) => l.includes("port")));
+    await until(() => h.logs.slice(from).some((l) => l.includes("Macung server on port")))
+      .catch((e) => { throw new Error(`server did not start: ${h.logs.slice(from).join(" | ").slice(0, 600)}`, { cause: e }); });
   };
   h.stop = () => {
     // MONITOR_DUMP=<file>: append every [MONITOR] report of this server (to look for false alarms)
@@ -280,4 +295,4 @@ function cardCount(ps, viewer) {
   return inHands + st.deckCount + st.discard.length;
 }
 
-module.exports = { netDrop, netBack, harness, wait, until, bySeat, cur, move, surrenderAll, cardCount };
+module.exports = { freePort, netDrop, netBack, harness, wait, until, bySeat, cur, move, surrenderAll, cardCount };

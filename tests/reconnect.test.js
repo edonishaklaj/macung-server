@@ -57,7 +57,7 @@ const supa = http.createServer((req, res) => {
 let server, URL;
 test.before(async () => {
   await new Promise((r) => supa.listen(0, r));
-  const port = 4100 + Math.floor(Math.random() * 800);
+  const port = await require("./helpers/harness").freePort();
   URL = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
     env: {
