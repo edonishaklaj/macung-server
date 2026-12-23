@@ -104,7 +104,7 @@ test("5. Surrender, then leave the table: the fee is not lost (winner gets it) a
   await until(() => ps[0].saw("playerSurrendered").length === 1);
   const rest = ps.filter((p) => p !== s);
   s.leave();
-  await until(() => rest[0].saw("playerLeft").length === 1);
+  await until(() => rest[0].saw("playerLeft").length === 1 && rest[0].state.current !== s.seat);
   const w = bySeat(rest, rest[0].state.current);
   w.s.emit("drawDeck", { code: w.code });
   await until(() => w.hand.length === 15 && w.state.phase === "discard");

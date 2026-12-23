@@ -38,7 +38,7 @@ const ok = (t) => console.log("ok:", t);
     // 1. Kent on table 1 with a surrender and a player who leaves; a known duration
     const a = await h.table(4, 1);
     const t0 = Date.now(); await wait(3100); await move(a);
-    const quit = cur(a); quit.s.emit("surrender", { code: quit.code }); await until(() => a[0].saw("playerSurrendered").length === 1);
+    const quit = cur(a); quit.s.emit("surrender", { code: quit.code }); await until(() => a[0].saw("playerSurrendered").length === 1 && a.every((p) => p.state.current !== quit.seat));
     let rest = a.filter((p) => p !== quit);
     const gone = rest.find((p) => p !== cur(rest)); gone.leave();
     rest = rest.filter((p) => p !== gone); await until(() => rest[0].saw("playerLeft").length === 1);
@@ -51,7 +51,7 @@ const ok = (t) => console.log("ok:", t);
     // 2. Maçung on table 1 by the same accounts' table, 3. everybody else surrenders
     const b = await h.table(2, 1); await move(b); const w2 = await win(b, "macung"); await saved(2);
     const c = await h.table(3, 1); const keep = cur(c); await move(c);
-    for (let i = 1; i <= 2; i++) { const p = cur(c, keep); p.s.emit("surrender", { code: p.code }); await until(() => keep.saw("playerSurrendered").length === i); }
+    for (let i = 1; i <= 2; i++) { const p = cur(c, keep); p.s.emit("surrender", { code: p.code }); await until(() => keep.saw("playerSurrendered").length === i && (i === 2 || cur(c, keep) !== p)); }
     await saved(3);
     const all = rows();
     assert.equal(outcome(all, w2), "win 200"); assert.equal(outcome(all, keep), "win 100");
