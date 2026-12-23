@@ -9,6 +9,7 @@ const { buildGameRecord } = require("./gameHistory");
 const { newRoomUid, opId, beginSettlement } = require("./roundPay");
 const { makeCode, normalizeCode, JoinLimiter, clientAddress } = require("./roomCode");
 const { cleanInput, EventLimiter } = require("./input");
+const { createShutdown } = require("./shutdown");
 
 const { isAllowedOrigin } = require("./origins");
 const { report, roomRef, userRef, shortStack } = require("./monitor");
@@ -359,6 +360,7 @@ function autoMove(r,p){
 }
 
 function dealRound(code){
+  if(shutdown.active) return; // the server is closing: no new round
   const r=rooms[code];
   r.started=true;
   r.deck=createDeck();
@@ -401,6 +403,8 @@ function dealRound(code){
 function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
   // Korrigjimi 01: a round is paid, counted and recorded once. A second call
   // is reported and stops here (returns null: the caller sends no result).
+  // Closing: a round that isn't being paid yet stays unpaid (nothing is taken)
+  if(shutdown.active) return null;
   if(!beginSettlement(r,()=>report("CRITICAL","chips.double","round settled twice — second one stopped",{room:roomRef(r.code),round:r.roundNum,seat:winnerSeat}))) return null;
   const payments={};
   let gain=r.surrenderPot;
@@ -451,7 +455,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
     startedAt:r.dealAt||null,endedAt:Date.now(),winType:info.type||"surrender",winnerSeat,winnerHand:info.winnerHand||[],
     winnerName:winner?.name,winnerUser:winner?.userId||null};
   // Pika 48: a rematch reads the balances only after this round is paid
-  r.settling=Promise.all(taken).then(async results=>{
+  r.settling=shutdown.track(Promise.all(taken).then(async results=>{
     // Korrigjimi 01: only confirmed amounts count. A loser's charge that failed
     // (surely not taken) or is unknown (may be taken) is reported for a check;
     // the winner gets only what was surely taken.
@@ -473,9 +477,9 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
     // B7: stats are saved here, never by the browser
     const stat=(userId,isWin,amount,seat)=>{
       const op=opId(r,roundNum,"t",seat);
-      return recordOnlineRound(userId,isWin,amount,undefined,op).then(st=>{
+      return shutdown.track(recordOnlineRound(userId,isWin,amount,undefined,op).then(st=>{
         if(st!=="ok") report("ERROR","stats.save","round stats not confirmed",{user:userRef(userId),round:roundNum,room:roomRef(code),result:st,op});
-      });
+      }),{kind:"stats",user:userRef(userId),room:roomRef(code),round:roundNum,op});
     };
     if(winner?.userId) stat(winner.userId, true, won, winnerSeat);
     loserSeats.forEach((x,i)=>{ if(x.userId) stat(x.userId, false, amounts[i], x.seat); });
@@ -485,7 +489,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
       ...loserSeats.map((x,i)=>({seat:x.seat,name:x.name,userId:x.userId,outcome:x.outcome,delta:0-amounts[i]||0})),
     ]});
     // Pika 92: a reached goal → «Një shpërblim i ri po të pret» (once per goal)
-    if(record) recordGameHistory(record).then(st=>{ if(st==="ok"&&hist.winnerUser) push.rewards([hist.winnerUser]); });
+    if(record) shutdown.track(recordGameHistory(record),{kind:"history",room:roomRef(code),round:roundNum}).then(st=>{ if(st==="ok"&&hist.winnerUser) push.rewards([hist.winnerUser]); });
     // The result screen first shows the table amounts (payments); this sends
     // what really moved: the winner's real gain and each account loser's real
     // loss. Guests' amounts are only on their screen, so they're left out.
@@ -497,7 +501,7 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
     // missed this event) gets the confirmed amounts too
     r.lastSettled={roundNum,payments:real};
     io.to(code).emit("paymentsSettled",r.lastSettled);
-  }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)}));
+  }).catch(e=>report("CRITICAL","round.settle","round payment failed: "+(e&&e.message),{room:roomRef(code),round:roundNum,stack:shortStack(e)})),{kind:"round",room:roomRef(code),round:roundNum});
   r.roundEnded=true;
   r.phase="ended";
   return payments;
@@ -508,11 +512,11 @@ function settleRound(r, winnerSeat, val, leaverVal=val, info={}){
 // taken (0 for guests, on failure and when unknown).
 function chargeAccount(p, amount, op){
   if(!p||!p.userId||!(amount>0)) return Promise.resolve({status:"skipped",debited:0,requested:amount,op});
-  return debitChips(p.userId, amount, undefined, op).then(({status,debited,balance})=>{
+  return shutdown.track(debitChips(p.userId, amount, undefined, op).then(({status,debited,balance})=>{
     if(balance!==null&&balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
     if(balance!==null) sendBalance(p, balance);
     return {status,debited,requested:amount,op};
-  });
+  }),{kind:"debit",user:userRef(p.userId),requested:amount,op});
 }
 
 // Saves a player's chips change to their account (guests: nothing saved)
@@ -520,12 +524,12 @@ function chargeAccount(p, amount, op){
 // nothing to pay) | "failed" (surely not saved) | "unknown" (may be saved).
 function payAccount(p, delta, op){
   if(!p||!p.userId||!delta) return Promise.resolve("skipped");
-  return applyChips(p.userId, delta, undefined, op).then(({status,balance})=>{
+  return shutdown.track(applyChips(p.userId, delta, undefined, op).then(({status,balance})=>{
     if(status!=="ok") return status;
     if(balance<0) report("CRITICAL","chips.negative","negative chips balance",{user:userRef(p.userId),balance});
     sendBalance(p, balance);
     return "ok";
-  });
+  }),{kind:"credit",user:userRef(p.userId),due:delta,op});
 }
 
 // Korrigjimi 01: the last confirmed balance is kept on the player, so it can
@@ -577,12 +581,15 @@ const AUTH_REQUIRED={error:"Për të luajtur online, kyçu ose krijo një llogar
 const AUTH_UNAVAILABLE={error:"Llogaria nuk mund të verifikohet tani. Provo përsëri pas pak.",code:"AUTH_UNAVAILABLE",retry:true};
 // Pika 99: administrative suspensions (suspensions.js) stop new online play only
 const suspensions=createSuspensions({report});
+const SERVER_RESTART={error:"Serveri po rifillon. Provo përsëri pas pak.",code:"SERVER_RESTART",retry:true};
 const SEAT_OTHER_ACCOUNT={error:"Ky vend i përket një llogarie tjetër.",code:"SEAT_OTHER_ACCOUNT"};
 
 function safeHandler(event, fn, limiter, onFlood){
   return (...args)=>{
     const raw=args[0]&&typeof args[0]==="object"&&!Array.isArray(args[0])?args[0]:{};
     const cb=typeof args[args.length-1]==="function"?args[args.length-1]:()=>{};
+    // Closing: no move, surrender, exit or lost connection changes a table any more
+    if(shutdown.active){ cb(SERVER_RESTART); return; }
     if(limiter&&!limiter.take()){
       cb({error:"Shumë kërkesa. Prit pak."});
       if(onFlood) onFlood();
@@ -886,7 +893,7 @@ function goAlone(r){
 
 function startNextRound(code){
   const r=rooms[code];
-  if(!r) return;
+  if(!r||shutdown.active) return;
   // A37: roundEnded alone says whether a next round may start. It turns false here,
   // so a second call (timer + last vote) does nothing.
   if(!r.roundEnded) return;
@@ -1472,6 +1479,35 @@ presenceNs.on("connection",async(socket)=>{
   if(userId) attachFriendPush(socket,userId,push);
   socket.emit("online",presence.snapshot());
 });
+
+// ── Safe shutdown (shutdown.js) ────────────────────────────────────────────
+const shutdown=createShutdown({report,
+  onStart(){
+    server.close(()=>{}); // no new connections; the open ones still get their results
+    // no automatic move, exit or new game from a timer
+    for(const r of Object.values(rooms)){
+      for(const t of [r.autoMoveTimer,r.readyTimer,r.abandonTimer,...[...r.players,...r.pending].map(p=>p.graceTimer)]) if(t&&t!==true) clearTimeout(t);
+    }
+  },
+  // Rounds that were still being played end here, as at every restart. A
+  // surrender fee already taken has no winner: reported, never moved here.
+  async onEnd(){
+    for(const r of Object.values(rooms)){
+      if(!r.started||r.roundEnded) continue;
+      const where={room:roomRef(r.code),round:r.roundNum};
+      // null = the database still hasn't answered
+      const debits=await Promise.all(Object.values(r.surrenderDebits||{}).map(d=>Promise.race([d,null])));
+      const fees=debits.filter(x=>x?.status==="ok"&&x.debited>0);
+      const unsure=debits.filter(x=>!x||x.status==="unknown");
+      if(fees.length) report("CRITICAL","shutdown.round","round interrupted after a surrender: the fee was taken and nobody received it",
+        {...where,amount:fees.reduce((a,x)=>a+x.debited,0),op:fees.map(x=>x.op)});
+      if(unsure.length) report("CRITICAL","shutdown.round","round interrupted after a surrender: the fee may have been taken — check the database before any fix",
+        {...where,op:unsure.map(x=>x?.op).filter(Boolean)});
+      if(!fees.length&&!unsure.length) report("WARNING","shutdown.round","round interrupted by the shutdown, no chips moved",where);
+    }
+  },
+});
+for(const signal of ["SIGTERM","SIGINT"]) process.on(signal,()=>shutdown.begin(signal));
 
 // Last safety net: log anything that still slips through instead of exiting
 process.on("uncaughtException",e=>{ console.error("uncaughtException:",e); report("CRITICAL","server.crash","uncaughtException: "+(e&&e.message),{stack:shortStack(e)}); });

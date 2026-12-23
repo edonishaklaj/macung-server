@@ -37,6 +37,8 @@ Render i ruan logjet për kohë të kufizuar (sipas planit; në planin aktual rr
 | `game.turn` | CRITICAL | radha s'i përket asnjë lojtari aktiv |
 | `game.cards` | CRITICAL/ERROR | karta të dyfishuara / jo 106 karta |
 | `server.crash`, `round.settle` | CRITICAL | gabim i pakapur / pagesa e raundit dështoi |
+| `shutdown.unfinished` | CRITICAL | serveri u mbyll para se kjo ruajtje të konfirmohej (`kind`: debit, credit, stats, history, round) → kontrollo `op` në databazë para çdo rregullimi |
+| `shutdown.round` | CRITICAL/WARNING | raund i ndërprerë nga mbyllja; CRITICAL = tarifa e dorëzimit (`amount`, `op`) u mor, ose mund të jetë marrë, dhe askush nuk e fitoi |
 | `game.hand`, `game.players`, `game.seats` | ERROR | dorë jo 14/15, >4 lojtarë, i njëjti vend |
 | `db.rpc`, `auth.verify`, `stats.save` | ERROR | databaza nuk ruajti / nuk u arrit |
 | `room.create`, `room.join`, `round.deal`, `round.start`, `round.end`, `game.move`, `reconnect` | ERROR | gabim brenda një veprimi të lojës |

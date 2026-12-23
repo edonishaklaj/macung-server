@@ -131,6 +131,11 @@ function harness(env, { nodeArgs = [] } = {}) {
 
   h.start = async () => {
     await new Promise((r) => supa.listen(0, r));
+    await h.boot();
+  };
+  // Also used to start a new server (new process, same database) after a stop
+  h.boot = async () => {
+    const from = h.logs.length;
     const port = 4100 + Math.floor(Math.random() * 800);
     h.URL = `http://127.0.0.1:${port}`;
     h.server = spawn(process.execPath, [...nodeArgs, path.join(__dirname, "..", "..", "server.js")], {
@@ -140,12 +145,13 @@ function harness(env, { nodeArgs = [] } = {}) {
     });
     h.server.stdout.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
     h.server.stderr.on("data", (d) => h.logs.push(...String(d).split("\n").filter(Boolean)));
-    await until(() => h.logs.some((l) => l.includes("port")));
+    h.exited = new Promise((r) => h.server.on("exit", (code, signal) => r({ code, signal })));
+    await until(() => h.logs.slice(from).some((l) => l.includes("port")));
   };
   h.stop = () => {
     // MONITOR_DUMP=<file>: append every [MONITOR] report of this server (to look for false alarms)
     if (process.env.MONITOR_DUMP) require("fs").appendFileSync(process.env.MONITOR_DUMP, h.logs.filter((l) => l.startsWith("[MONITOR] ")).map((l) => l + "\n").join(""));
-    h.sockets.forEach((s) => s.close()); h.server.kill(); supa.close();
+    h.sockets.forEach((s) => s.close()); h.server.kill("SIGKILL"); supa.close();
   };
   // Pika 09: the log shows a room ref, never the room code
   h.roomRef = (code) => "r" + require("crypto").createHmac("sha256", (env && env.MONITOR_SALT) || "test-salt").update(String(code)).digest("hex").slice(0, 8);
