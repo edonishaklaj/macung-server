@@ -131,30 +131,137 @@ test("SIGTERM", { concurrency: 4 }, async (t) => {
     assert.equal(saved(h, "apply_online_chips").length, 0, "sent once and still open");
   }));
 
-  add("a round interrupted after a surrender: the fee being saved is confirmed and reported, nobody else pays", () => withServer({}, async (h) => {
-    const ps = await h.table(3, 1);
-    await move(ps);
-    const p = cur(ps);
-    stopAt(h, (fn) => fn === "debit_online_chips", "SIGTERM");
-    p.s.emit("surrender", { code: p.code });
-    assert.equal((await h.exited).code, 0);
-    assert.equal(h.total(), 30000 - 50);
-    assert.equal(saved(h, "debit_online_chips").length, 1);
-    const [r] = cats(h, "shutdown.round");
-    assert.equal(r.level, "CRITICAL"); assert.equal(r.amount, 50); assert.match(r.op, /-1-s-\d$/);
-  }));
+  // ── a round cancelled by the shutdown: the surrender fee goes back ──────
+  const refunds = (h) => saved(h, "apply_online_chips");
+  const nothingRecorded = (h) => {
+    assert.equal(saved(h, "record_online_round").length, 0, "no stats");
+    assert.equal(saved(h, "macung_record_game").length, 0, "no history");
+  };
+  for (const [mode, env] of Object.entries(MODES)) {
+    // two of four surrender (one of them then leaves), one leaves without surrendering
+    const cancelled = async (h) => {
+      const ps = await h.table(4, 1);
+      const dealer = cur(ps);
+      await move(ps);
+      const out = [];
+      for (let i = 0; i < 2; i++) {
+        const p = cur(ps, dealer);
+        p.s.emit("surrender", { code: p.code });
+        await until(() => dealer.saw("playerSurrendered").length === i + 1);
+        out.push(p);
+      }
+      return { ps, dealer, out };
+    };
+    add(`cancelled round (${mode}): both saved fees go back once, nobody else pays, the players are told`, () => withServer(env, async (h) => {
+      const { ps, dealer, out } = await cancelled(h);
+      await until(() => saved(h, "debit_online_chips").length === 2 && out.every((p) => p.saw("balanceUpdate").length === 1));
+      out[0].leave();
+      await until(() => dealer.saw("playerLeft").length === 1);
+      assert.equal(h.total(), 39900);
+      h.server.kill("SIGTERM"); h.server.kill("SIGTERM");
+      assert.equal((await h.exited).code, 0);
+      assert.equal(h.total(), 40000);
+      ps.forEach((p) => assert.equal(h.balanceOf(p), 10000));
+      assert.equal(refunds(h).length, 2);
+      if (env.CHIPS_IDEMPOTENT) assert.deepEqual(refunds(h).map((x) => x.body.p_op.replace(/^[0-9a-f]{12}/, "R")).sort(), out.map((p) => `R-1-r-${p.seat}`).sort());
+      nothingRecorded(h);
+      assert.equal(out[1].saw("balanceUpdate").at(-1).data.balance, 10000, "the player sees the returned balance");
+      ps.filter((p) => p !== out[0]).forEach((p) => {
+        assert.equal(p.saw("gameEnded").length, 1); assert.match(p.saw("gameEnded")[0].data.message, /raundi u anulua/);
+      });
+      const rs = cats(h, "shutdown.round");
+      assert.equal(rs.length, 2); assert.ok(rs.every((r) => r.level === "WARNING" && r.amount === 50));
+      // a new server returns nothing again
+      await h.boot(); await wait(200);
+      assert.equal(refunds(h).length, 2); assert.equal(h.total(), 40000);
+    }));
 
-  add("a round interrupted after a surrender whose answer is lost: reported as uncertain, never as \"no chips moved\"", () => withServer({}, async (h) => {
+    add(`cancelled round (${mode}): fees still being saved are waited for, then returned`, () => withServer(env, async (h) => {
+      h.hook = (fn) => (once(fn) === "debit_online_chips" ? { delay: 900 } : null);
+      await cancelled(h);
+      assert.equal(saved(h, "debit_online_chips").length, 0);
+      h.server.kill("SIGTERM");
+      assert.equal((await h.exited).code, 0);
+      assert.equal(saved(h, "debit_online_chips").length, 2);
+      assert.equal(refunds(h).length, 2);
+      assert.equal(h.total(), 40000);
+      nothingRecorded(h);
+    }));
+
+    add(`cancelled round (${mode}): only what was really taken goes back (30 of 50; an account with 0)`, () => withServer(env, async (h) => {
+      const ps = await h.table(3, 1);
+      await move(ps);
+      const p = cur(ps);
+      h.balances[h.ids["t-" + p.name]] = 30;
+      p.s.emit("surrender", { code: p.code });
+      await until(() => p.saw("balanceUpdate").length === 1);
+      const q = cur(ps, ps.find((x) => x !== p));
+      const zero = await h.table(3, 1);
+      await move(zero);
+      const z = cur(zero);
+      h.balances[h.ids["t-" + z.name]] = 0;
+      z.s.emit("surrender", { code: z.code });
+      await until(() => z.saw("balanceUpdate").length === 1);
+      h.server.kill("SIGTERM");
+      assert.equal((await h.exited).code, 0);
+      assert.equal(h.balanceOf(p), 30); assert.equal(h.balanceOf(z), 0); assert.equal(h.balanceOf(q), 10000);
+      assert.deepEqual(refunds(h).map((x) => x.body.p_delta), [30]);
+    }));
+  }
+
+  add("cancelled round, the fee's answer is lost (old functions): UNKNOWN → nothing goes back, CRITICAL", () => withServer({}, async (h) => {
     const ps = await h.table(3, 1);
     await move(ps);
     const p = cur(ps);
     stopAt(h, (fn) => fn === "debit_online_chips", "SIGTERM", { delay: 200, drop: true });
     p.s.emit("surrender", { code: p.code });
     assert.equal((await h.exited).code, 0);
-    assert.equal(saved(h, "debit_online_chips").length, 1);
-    const rs = cats(h, "shutdown.round");
-    assert.equal(rs.length, 1); assert.equal(rs[0].level, "CRITICAL");
-    assert.match(rs[0].msg, /may have been taken/); assert.match(rs[0].op, /-1-s-\d$/);
+    assert.equal(refunds(h).length, 0);
+    const [r, ...more] = cats(h, "shutdown.round");
+    assert.equal(more.length, 0); assert.equal(r.level, "CRITICAL"); assert.equal(r.result, "unknown");
+    assert.equal(r.requested, 50); assert.match(r.op, /-1-s-\d$/);
+  }));
+
+  add("cancelled round, the fee was refused: nothing was taken, nothing goes back", () => withServer({}, async (h) => {
+    const ps = await h.table(3, 1);
+    await move(ps);
+    const p = cur(ps);
+    stopAt(h, (fn) => fn === "debit_online_chips", "SIGTERM", { delay: 100, status: 403 });
+    p.s.emit("surrender", { code: p.code });
+    assert.equal((await h.exited).code, 0);
+    assert.equal(refunds(h).length, 0); assert.equal(h.total(), 30000);
+  }));
+
+  add("the answer to the refund is lost: old functions → sent once, CRITICAL; CHIPS_IDEMPOTENT=1 → retried, saved once", async () => {
+    for (const env of Object.values(MODES)) await withServer(env, async (h) => {
+      const ps = await h.table(3, 1);
+      await move(ps);
+      const p = cur(ps);
+      p.s.emit("surrender", { code: p.code });
+      await until(() => p.saw("balanceUpdate").length === 1);
+      let n = 0;
+      h.hook = (fn) => (once(fn) === "apply_online_chips" && n++ === 0 ? { drop: true } : null);
+      h.server.kill("SIGTERM");
+      assert.equal((await h.exited).code, 0);
+      assert.equal(h.total(), 30000);
+      assert.equal(refunds(h).length, 1);
+      const [r] = cats(h, "shutdown.round");
+      assert.equal(r.level, env.CHIPS_IDEMPOTENT ? "WARNING" : "CRITICAL");
+      assert.match(r.op, /-1-r-\d$/);
+      if (!env.CHIPS_IDEMPOTENT) assert.equal(n, 1, "never sent twice");
+    });
+  });
+
+  add("the refund doesn't finish in time: reported with its op, exit 1", () => withServer({ SHUTDOWN_MS: "500" }, async (h) => {
+    const ps = await h.table(3, 1);
+    await move(ps);
+    const p = cur(ps);
+    p.s.emit("surrender", { code: p.code });
+    await until(() => p.saw("balanceUpdate").length === 1);
+    h.hook = (fn) => (fn === "apply_online_chips" ? { delay: 4000 } : null);
+    h.server.kill("SIGTERM");
+    assert.equal((await h.exited).code, 1);
+    assert.match(cats(h, "shutdown.unfinished").find((r) => r.kind === "refund").op, /-1-r-\d$/);
   }));
 
   add("while closing, other tables pay nothing: win, surrender, exit, lost connection and new tables do nothing", () => withServer({}, async (h) => {

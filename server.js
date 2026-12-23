@@ -187,6 +187,7 @@ function newRoom(tableId){
     surrenderDebits:{},     // seat → promise of the fee really taken from the account
     surrenderUsers:{},      // seat → account of who surrendered (stats if they leave)
     surrenderNames:{},      // seat → name of who surrendered (history if they leave)
+    surrenderPlayers:{},    // seat → the player (the fee goes back if the round is cancelled)
   };
 }
 
@@ -375,6 +376,7 @@ function dealRound(code){
   r.surrenderDebits={};
   r.surrenderUsers={};
   r.surrenderNames={};
+  r.surrenderPlayers={};
   r.leavers=[];   // B6: left this round without surrendering → still pay at the end
   r.players.forEach(p=>{p.hand=[];});
 
@@ -1180,6 +1182,7 @@ io.on("connection",(socket)=>{
     r.surrenderUsers[p.seat]=p.userId||null;
     if(!r.surrenderNames) r.surrenderNames={};
     r.surrenderNames[p.seat]=p.name;
+    r.surrenderPlayers[p.seat]=p;
     io.to(code).emit("playerSurrendered",{seat:p.seat,name:p.name,fee:table.surrender});
     const active=activeSeats(r);
     if(active.size===1){ endRoundBySurrender(code,[...active][0]); return; }
@@ -1481,29 +1484,36 @@ presenceNs.on("connection",async(socket)=>{
 });
 
 // ── Safe shutdown (shutdown.js) ────────────────────────────────────────────
+// A round that is still being played can't go on after the restart (tables live
+// in memory): it is cancelled. Nobody pays, it enters no stats and no history,
+// and a surrender fee goes back to the player it was surely taken from: once,
+// with its own operation id ("-r-"), only the amount the database confirmed.
+function cancelRound(r){
+  const where={room:roomRef(r.code),round:r.roundNum};
+  io.to(r.code).emit("gameEnded",{message:"🔄 Serveri po rifillon — raundi u anulua"});
+  const fees=Object.entries(r.surrenderDebits||{});
+  if(!fees.length) report("WARNING","shutdown.round","round cancelled by the shutdown, no chips moved",where);
+  for(const [seat,debit] of fees){
+    const p=r.surrenderPlayers[seat], op=opId(r,r.roundNum,"r",seat), user=userRef(p.userId);
+    // a fee still being saved is waited for
+    shutdown.track(debit.then(async x=>{
+      if(x.status==="unknown") return report("CRITICAL","shutdown.round","round cancelled: the surrender fee may have been taken, not returned — check the database before any fix",{...where,user,requested:x.requested,op:x.op,result:"unknown"});
+      if(x.status!=="ok"||!(x.debited>0)) return; // guest, empty account or refused: nothing was taken
+      const back=await payAccount(p,x.debited,op);
+      if(back==="ok") report("WARNING","shutdown.round","round cancelled by the shutdown, surrender fee returned",{...where,user,amount:x.debited,op});
+      else report("CRITICAL","shutdown.round",back==="unknown"
+        ?"round cancelled: the returned surrender fee may or may not be saved — check the database before any fix"
+        :"round cancelled: the surrender fee surely was not returned (fix by hand once)",{...where,user,due:x.debited,op,result:back});
+    }),{kind:"refund",...where,user,op});
+  }
+}
 const shutdown=createShutdown({report,
   onStart(){
     server.close(()=>{}); // no new connections; the open ones still get their results
     // no automatic move, exit or new game from a timer
+    for(const r of Object.values(rooms)) if(r.started&&!r.roundEnded) cancelRound(r);
     for(const r of Object.values(rooms)){
       for(const t of [r.autoMoveTimer,r.readyTimer,r.abandonTimer,...[...r.players,...r.pending].map(p=>p.graceTimer)]) if(t&&t!==true) clearTimeout(t);
-    }
-  },
-  // Rounds that were still being played end here, as at every restart. A
-  // surrender fee already taken has no winner: reported, never moved here.
-  async onEnd(){
-    for(const r of Object.values(rooms)){
-      if(!r.started||r.roundEnded) continue;
-      const where={room:roomRef(r.code),round:r.roundNum};
-      // null = the database still hasn't answered
-      const debits=await Promise.all(Object.values(r.surrenderDebits||{}).map(d=>Promise.race([d,null])));
-      const fees=debits.filter(x=>x?.status==="ok"&&x.debited>0);
-      const unsure=debits.filter(x=>!x||x.status==="unknown");
-      if(fees.length) report("CRITICAL","shutdown.round","round interrupted after a surrender: the fee was taken and nobody received it",
-        {...where,amount:fees.reduce((a,x)=>a+x.debited,0),op:fees.map(x=>x.op)});
-      if(unsure.length) report("CRITICAL","shutdown.round","round interrupted after a surrender: the fee may have been taken — check the database before any fix",
-        {...where,op:unsure.map(x=>x?.op).filter(Boolean)});
-      if(!fees.length&&!unsure.length) report("WARNING","shutdown.round","round interrupted by the shutdown, no chips moved",where);
     }
   },
 });

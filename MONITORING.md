@@ -37,8 +37,8 @@ Render i ruan logjet për kohë të kufizuar (sipas planit; në planin aktual rr
 | `game.turn` | CRITICAL | radha s'i përket asnjë lojtari aktiv |
 | `game.cards` | CRITICAL/ERROR | karta të dyfishuara / jo 106 karta |
 | `server.crash`, `round.settle` | CRITICAL | gabim i pakapur / pagesa e raundit dështoi |
-| `shutdown.unfinished` | CRITICAL | serveri u mbyll para se kjo ruajtje të konfirmohej (`kind`: debit, credit, stats, history, round) → kontrollo `op` në databazë para çdo rregullimi |
-| `shutdown.round` | CRITICAL/WARNING | raund i ndërprerë nga mbyllja; CRITICAL = tarifa e dorëzimit (`amount`, `op`) u mor, ose mund të jetë marrë, dhe askush nuk e fitoi |
+| `shutdown.unfinished` | CRITICAL | serveri u mbyll para se kjo ruajtje të konfirmohej (`kind`: debit, credit, refund, stats, history, round) → kontrollo `op` në databazë para çdo rregullimi |
+| `shutdown.round` | WARNING/CRITICAL | raund i anuluar nga mbyllja. WARNING = asnjë chip s'lëvizi ose tarifa e dorëzimit u kthye (`amount`, `op`); CRITICAL = tarifa ose kthimi i saj është i pasigurt/dështoi → kontrollo `op` para çdo rregullimi |
 | `game.hand`, `game.players`, `game.seats` | ERROR | dorë jo 14/15, >4 lojtarë, i njëjti vend |
 | `db.rpc`, `auth.verify`, `stats.save` | ERROR | databaza nuk ruajti / nuk u arrit |
 | `room.create`, `room.join`, `round.deal`, `round.start`, `round.end`, `game.move`, `reconnect` | ERROR | gabim brenda një veprimi të lojës |
@@ -59,6 +59,6 @@ Një shkëputje e vetme e internetit **nuk** raportohet. Raportohen vetëm: 4 sh
 - `UNPAID` = asgjë nuk u ruajt (përgjigje 4xx ose serveri s'u arrit). Rregullohet me dorë një herë.
 - `UNKNOWN` = përgjigja humbi (5xx, timeout, lidhje e ndërprerë). Serveri **nuk e përsërit** me funksionet e vjetra.
   Kontrollo bilancin / `online_chip_ops` (me migrimin) para çdo rregullimi.
-- Çdo hap ka `op` (`<dhoma>-<raundi>-<lloji>-<vendi>`; s=dorëzim, l=humbës, x=doli, w=fitues, t=statistika).
+- Çdo hap ka `op` (`<dhoma>-<raundi>-<lloji>-<vendi>`; s=dorëzim, l=humbës, x=doli, w=fitues, r=kthim i tarifës, t=statistika).
 - Me migrimin `20261214120000_chips_idempotency.sql` + `CHIPS_IDEMPOTENT=1`, databaza e ruan çdo `op` një herë,
   prandaj serveri përsërit me siguri edhe rastet e panjohura.

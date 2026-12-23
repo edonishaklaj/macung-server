@@ -123,7 +123,8 @@ Në SIGTERM (deploy, rinisje) serveri nuk pranon më lidhje, lëvizje, dorëzime
 të nisur: tarifat e dorëzimit, humbësit, fituesin, statistikat dhe historikun. Pastaj mbyllet (kod 0); pa punë të hapur, menjëherë.
 
 - Pret më së shumti `SHUTDOWN_MS` (25000). Duhet të jetë nën kohën që jep Render (30 s). Çfarë mbetet raportohet `shutdown.unfinished` (kod 1).
-- Raundi që po luhet ndërpritet, si në çdo rinisje: tavolinat janë vetëm në kujtesë. Një tarifë dorëzimi e marrë tashmë nuk kthehet vetë; raportohet `shutdown.round` me shumën dhe `op`.
+- Raundi që po luhet anulohet (tavolinat janë vetëm në kujtesë): askush nuk paguan, nuk hyn në statistika/historik dhe lojtarët njoftohen (`gameEnded`).
+  Tarifa e dorëzimit që databaza e ka konfirmuar kthehet një herë, me `op` të vetin `<dhoma>-<raundi>-r-<vendi>`. Nëse rezultati i saj është `unknown`, nuk kthehet asgjë: raport CRITICAL.
 - Render duhet ta nisë me `node server.js` (si tani). Me `npm start` sinjali nuk arrin te serveri.
 - Rrëzimi i menjëhershëm (SIGKILL, mungesë memorie, prishje e makinës) nuk mbulohet: çfarë databaza e ka marrë ruhet, pjesa tjetër humbet pa raport.
   P.sh. nëse ndodh pas humbësve dhe para fituesit, fituesi nuk paguhet. Asgjë nuk paguhet dy herë.
