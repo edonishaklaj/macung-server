@@ -7,7 +7,7 @@ test("only a waiting host can invite an accepted friend; recheck after lookup",a
   const rooms = { [code]:room };
   const sent=[];
   const presence={sockets:new Map([["B",{userId:"b"}],["C",{userId:"c"}]])};
-  const namespace={sockets:new Map(["B","C"].map(s=>[s,{connected:true,emit:(...args)=>sent.push([s,...args])}]))};
+  const namespace={sockets:new Map(["B","C"].map(s=>[s,{connected:true,timeout(){return this;},emit:(e,d,ack)=>{sent.push([s,e,d]);ack(null,true);}}]))};
   function ask(uid,fetchPage,data={code,id:"b",offset:0}) {
     return new Promise(resolve=>attachInvites({connected:true,on:(event,fn)=>fn(data,resolve)},uid,rooms,presence,namespace,fetchPage));
   }
@@ -41,7 +41,7 @@ test("real sockets: an invitation sends no hand, token or auto-join",async t=>{
   h.friendPage=auth=>auth==="Bearer t-A"?[{id:h.ids["t-B"]}]:[];
   const notice=new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error("missing invite")),4000);
-    b.once("gameInvite",data=>{clearTimeout(timer);resolve(data);});
+    b.once("gameInvite",(data,shown)=>{clearTimeout(timer);shown(true);resolve(data);});
   });
   const sent=await a.timeout(3000).emitWithAck("inviteFriend",{code,id:h.ids["t-B"],offset:0});
   assert.equal(sent,true);

@@ -43,6 +43,7 @@ Render i ruan logjet për kohë të kufizuar (sipas planit; në planin aktual rr
 | `db.rpc`, `auth.verify`, `stats.save` | ERROR | databaza nuk ruajti / nuk u arrit |
 | `room.create`, `room.join`, `round.deal`, `round.start`, `round.end`, `game.move`, `reconnect` | ERROR | gabim brenda një veprimi të lojës |
 | `db.retry`, `reconnect.repeated`, `socket.connect`, `sync.hand`, `push`, `game.discards` | WARNING | e përkohshme / e pazakontë |
+| `push` me `reason: no_recipients` | WARNING | OneSignal s'gjeti asnjë pajisje të abonuar; `requested` = sa llogari u kërkuan (asnjë id ose emër) |
 | `client.js`, `client.promise`, `client.react`, `client.whitescreen`, `client.load`, `client.pwa.sw` | ERROR/CRITICAL | gabime në shfletues |
 | `client.socket.connect`, `client.reconnect.*`, `client.supabase.*`, `client.auth.*`, `client.sync.*` | ERROR/WARNING | lidhja, Supabase, kyçja, mospërputhje me serverin |
 

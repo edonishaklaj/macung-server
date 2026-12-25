@@ -1,5 +1,5 @@
 // Pika 92 (korrigjim): dy klientë lokalë + OneSignal i simuluar.
-// Shoku me lojën hapur merr ftesë brenda aplikacionit (pa Push); shoku offline
+// Shoku me lojën hapur (faqja konfirmon) merr ftesë brenda aplikacionit (pa Push); shoku offline
 // merr vetëm Push; një refuzim i OneSignal nuk jep sukses.
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -48,7 +48,7 @@ test("two local clients: one channel per invitation, provider answer checked", a
   h.friendPage = auth => auth === "Bearer t-A" ? [{id: h.ids["t-B"]}, {id: cId}] : [];
 
   // 1. B has the game open → in-app only, OneSignal not called
-  const notice = new Promise(r => b.once("gameInvite", r));
+  const notice = new Promise(r => b.once("gameInvite", (data, shown) => { shown(true); r(data); }));
   assert.equal(await a.timeout(3000).emitWithAck("inviteFriend", {code, id: h.ids["t-B"], offset: 0}), true);
   assert.deepEqual(await notice, {name: "A", code, tableId: 3});
   assert.equal(one.calls.length, 0);
