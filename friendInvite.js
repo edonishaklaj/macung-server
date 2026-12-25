@@ -1,11 +1,29 @@
 // Private, transient invitations only. Joining still goes through joinRoom.
-// Pika 92: the server picks ONE channel per invitation: the friend has the
-// game open → in-app (gameInvite); otherwise → push (push.invite). Never both.
-// A friend in an active game gets neither (the game is not interrupted).
-// reply(true) only when the channel really delivered (socket emit, or
-// OneSignal accepted the push); otherwise reply(false), no false success.
+// Pika 92: the friend has the game open → in-app (gameInvite); otherwise → push
+// (push.invite). A friend in an active game gets neither (no interruption).
+// "Open" is not trusted: the connection of a phone that was just locked looks
+// alive for up to ~45 s. The page confirms (ack true) once the invitation is
+// really on a visible screen; no device confirms within ackMs → push. A later
+// confirmation changes nothing: nothing is sent twice.
+// reply(true) only when a page confirmed or OneSignal accepted the push;
+// otherwise reply(false), no false success.
 const { statuses } = require("./friendPresence");
-function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, push = null) {
+const ACK_MS = Number(process.env.INVITE_ACK_MS) || 3000;
+
+// To every open page of the account → true at the first confirmation, false
+// when none came in time (or there is no page).
+function offer(recipients, data, ackMs) {
+  return new Promise(resolve => {
+    let open = recipients.length;
+    if (!open) return resolve(false);
+    for (const r of recipients) r.timeout(ackMs).emit("gameInvite", data, (error, shown) => {
+      if (!error && shown === true) resolve(true);
+      else if (--open === 0) resolve(false);
+    });
+  });
+}
+
+function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, push = null, ackMs = ACK_MS) {
   let busy = false, next = 0;
   socket.on("inviteFriend", async (data, reply) => {
     if (typeof reply !== "function") return;
@@ -32,18 +50,22 @@ function attachInvites(socket, userId, rooms, presence, namespace, fetchPage, pu
         const recent = room.invites ||= new Map();
         for (const [target, until] of recent) if (until <= now) recent.delete(target);
         if (!recent.has(id) && recent.size < 10) {
-          const busyNow = statuses([id], presence, rooms)[0]?.status === "playing";
-          if (!busyNow) for (const [sid, record] of presence.sockets) {
-            if (record.userId !== id) continue;
-            const recipient = namespace.sockets.get(sid);
-            if (!recipient?.connected) continue;
-            recipient.emit("gameInvite", {code, name:sender.name, tableId:room.tableId});
-            sent = true;
+          const playing = () => statuses([id], presence, rooms)[0]?.status === "playing";
+          if (!playing()) {
+            recent.set(id, now + 60000); // taken while waiting: no second one meanwhile
+            try {
+              const pages = [];
+              for (const [sid, record] of presence.sockets) {
+                const page = record.userId === id && namespace.sockets.get(sid);
+                if (page && page.connected) pages.push(page);
+              }
+              sent = await offer(pages, {code, name:sender.name, tableId:room.tableId}, ackMs);
+              // The wait may have changed things: the room started or is full, the
+              // friend joined it or plays elsewhere → no push for it any more
+              if (!sent && push && host() && !playing())
+                sent = await push.invite(userId, id, sender.name, code).catch(() => false);
+            } finally { if (!sent) recent.delete(id); }
           }
-          if (!sent && !busyNow && push) {
-            sent = await push.invite(userId, id, sender.name, code).catch(() => false);
-          }
-          if (sent) recent.set(id, now + 60000);
         }
       }
     } catch { /* no delivery if the friendship can't be verified */ }

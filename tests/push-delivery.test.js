@@ -38,6 +38,18 @@ test("OneSignal: the provider's answer decides", async () => {
   }
 });
 
+test("no_recipients is logged, without ids, names or text", async () => {
+  const logged = [];
+  const s = createOneSignal({appId: "app", apiKey: "k", fetchFn: fakeFetch(() => reply(200, {id: "", errors: ["x"]})), report: (...a) => logged.push(a)});
+  await s.send([A, B], "Titulli", "Arbeni të ftoi", null, LINK.invite("ABCDEF"));
+  assert.deepEqual(logged, [["WARNING", "push", "push not delivered: no subscribed device", {reason: "no_recipients", requested: 2}]]);
+  const {report, recent} = require("../monitor");
+  report(...logged[0]);
+  const line = recent().at(-1);
+  assert.equal(line.reason, "no_recipients");
+  assert.equal(line.requested, 2);
+});
+
 test("OneSignal: a hung request times out without success", async () => {
   const hang = (url, opts) => new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
   const s = createOneSignal({appId: "app", apiKey: "k", fetchFn: hang, timeoutMs: 30});
@@ -90,7 +102,7 @@ function inviteSetup({online = false, playing = false, pushOk = true} = {}) {
   if (playing) rooms.ZZZZZZ = {started: true, roundEnded: false, surrendered: new Set(), players: [{seat: 0, userId: B}], pending: []};
   const emitted = [], pushed = [];
   const presence = {sockets: new Map(online ? [["s1", {userId: B}]] : [])};
-  const namespace = {sockets: new Map([["s1", {connected: true, emit: (...a) => emitted.push(a)}]])};
+  const namespace = {sockets: new Map([["s1", {connected: true, timeout() { return this; }, emit: (e, data, ack) => { emitted.push([e, data]); ack(null, true); }}]])};
   const push = {invite: async (...a) => { pushed.push(a); return pushOk; }};
   const ask = () => new Promise(res => attachInvites({connected: true, on: (e, fn) => fn({code, id: B, offset: 0}, res)},
     A, rooms, presence, namespace, async () => [B], push));

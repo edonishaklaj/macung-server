@@ -173,7 +173,11 @@ function createOneSignal({ appId, apiKey, fetchFn = fetch, blockPeers = null, re
         return { ok: false, reason: `http_${res.status}` };
       }
       // OneSignal answers 200 with id "" when no recipient is subscribed
-      if (!body || typeof body.id !== "string" || !body.id) return { ok: false, reason: "no_recipients" };
+      // (never allowed it, reinstalled the app, …): only the count is logged
+      if (!body || typeof body.id !== "string" || !body.id) {
+        report("WARNING", "push", "push not delivered: no subscribed device", { reason: "no_recipients", requested: targets.length });
+        return { ok: false, reason: "no_recipients" };
+      }
       return { ok: true, sent: targets.length };
     } catch (e) {
       const reason = ctl.signal.aborted ? "timeout" : "error";
